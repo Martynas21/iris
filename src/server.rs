@@ -252,6 +252,7 @@ async fn command(
         TvCommand::VolumeDown => session.change_volume(VolumeChange::Down).await,
         TvCommand::Mute => session.change_volume(VolumeChange::ToggleMute).await,
         TvCommand::Back => session.back().await,
+        TvCommand::Search { query } => session.search(&query).await,
         TvCommand::Select { card } => session.select_card(&card).await,
         TvCommand::ScrollTo { card } => session.scroll_to_card(&card).await,
         TvCommand::Open { tile } => {
@@ -540,6 +541,35 @@ mod tests {
             let body = format!(r#"{{"command":"{name}"}}"#);
             let response = iris.post(PHONE, "/api/command", &headers, body).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_paired_phones_can_browse_and_search() {
+        let iris = Iris::new();
+        let host = "192.168.1.10:7777";
+        let page = iris.get(PHONE, host, "/api/page").await;
+        assert_eq!(page.status(), StatusCode::UNAUTHORIZED);
+        let page = iris.get(MAC, "evil.example:7777", "/api/page").await;
+        assert_eq!(page.status(), StatusCode::FORBIDDEN);
+        for body in [
+            r#"{"command":"search","query":"films"}"#,
+            r#"{"command":"select","card":"title:1"}"#,
+            r#"{"command":"scroll_to","card":"title:1"}"#,
+        ] {
+            let unpaired = [(header::HOST, host)];
+            let response = iris
+                .post(PHONE, "/api/command", &unpaired, body.into())
+                .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{body}");
+            let cross_origin = [
+                (header::HOST, "localhost:7777"),
+                (header::ORIGIN, "https://evil.example"),
+            ];
+            let response = iris
+                .post(MAC, "/api/command", &cross_origin, body.into())
+                .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{body}");
         }
     }
 }

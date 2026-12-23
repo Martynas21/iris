@@ -152,10 +152,16 @@ impl Session {
     }
 
     pub async fn read_page(&self) -> Result<Page> {
-        let page = self.evaluate(&format!(r#"({PAGE})("read")"#)).await?;
+        let page = self.evaluate(&page_script("read", "")).await?;
         let mut page: Page = serde_json::from_value(page).context("unexpected page contents")?;
         page.home = page.url == self.tv_url;
         Ok(page)
+    }
+
+    pub async fn search(&self, text: &str) -> Result<Outcome> {
+        let url = self.evaluate(&page_script("search", text)).await?;
+        let url = url.as_str().context("this app has no search")?;
+        self.navigate(url).await
     }
 
     pub async fn select_card(&self, id: &str) -> Result<Outcome> {
@@ -167,8 +173,7 @@ impl Session {
     }
 
     async fn use_card(&self, action: &str, id: &str) -> Result<Outcome> {
-        let (action, id) = (json!(action), json!(id));
-        let status = self.evaluate(&format!("({PAGE})({action}, {id})")).await?;
+        let status = self.evaluate(&page_script(action, id)).await?;
         let status = serde_json::from_value(status).context("unexpected card result")?;
         Ok(Outcome { status })
     }
@@ -217,6 +222,10 @@ impl Session {
         }
         Ok(target_id.clone())
     }
+}
+
+fn page_script(action: &str, text: &str) -> String {
+    format!("({PAGE})({}, {})", json!(action), json!(text))
 }
 
 fn previous_entry(history: &Value, tv_url: &str) -> Option<i64> {
@@ -354,6 +363,22 @@ async fn call(url: &str, method: &str, params: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_reaches_the_page_only_as_text() {
+        for text in [
+            r#"x"); document.title = "changed"; (""#,
+            r#"back\slash 'quotes' `${1}`"#,
+            "two\nlines\u{2028}ąž 🎬",
+        ] {
+            let script = page_script("search", text);
+            let argument = script
+                .strip_prefix(&format!("({PAGE})(\"search\", "))
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap();
+            assert_eq!(serde_json::from_str::<String>(argument).unwrap(), text);
+        }
+    }
 
     #[test]
     fn volume_stays_between_0_and_100() {

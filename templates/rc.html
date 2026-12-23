@@ -30,6 +30,20 @@
   #tiles { display: grid; gap: 1rem; padding: 1rem; }
   #tiles[hidden] { display: none; }
   #tiles button { min-height: 6rem; font-size: 1.25rem; }
+  #search { padding: 1rem 1rem 0; }
+  #search[hidden] { display: none; }
+  #search input {
+    width: 100%;
+    min-height: 3.5rem;
+    padding: 0 1rem;
+    border: 1px solid #394152;
+    border-radius: 0.75rem;
+    background: #181c24;
+    color: inherit;
+    font: inherit;
+  }
+  #search input::placeholder { color: #a9afbd; }
+  #search input:focus-visible { outline: 3px solid #f3f1ec; outline-offset: 1px; }
   #details { display: grid; gap: 0.75rem; padding: 1rem; }
   #details[hidden] { display: none; }
   #details > img { width: 100%; aspect-ratio: 16 / 9; border-radius: 0.75rem; object-fit: cover; background: #252a35; }
@@ -64,6 +78,9 @@
 <button data-command="open" data-tile="{{ tile.name }}">{{ tile.name }}</button>
 {% endfor %}
 </div>
+<form id="search" hidden>
+<input type="search" aria-label="Search" placeholder="Search" enterkeyhint="search" autocomplete="off">
+</form>
 <div id="details" hidden>
 <img alt="" referrerpolicy="no-referrer">
 <h1></h1>
@@ -98,18 +115,28 @@
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(command),
   });
-  document.addEventListener("click", async (event) => {
-    const button = event.target.closest("button");
-    if (!button) return;
+  async function run(command) {
     status.textContent = "Sending…";
     try {
-      const response = await send(button.dataset);
+      const response = await send(command);
       if (response.status === 401) return location.reload();
       status.textContent = response.ok ? describe((await response.json()).status) : await response.text();
       await refresh();
     } catch {
       status.textContent = "Iris isn't running";
     }
+  }
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button) run(button.dataset);
+  });
+  const search = document.querySelector("#search");
+  const query = search.querySelector("input");
+  search.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!query.value.trim()) return;
+    query.blur();
+    run({ command: "search", query: query.value.trim() });
   });
 
   const tiles = document.querySelector("#tiles");
@@ -165,7 +192,7 @@
     const latest = await response.text();
     if (latest === shown) return;
     shown = latest;
-    const { home, url, cards, details } = JSON.parse(latest);
+    const { home, url, searchable, cards, details } = JSON.parse(latest);
     const moved = url !== page;
     if (moved) {
       places.set(page, scrollY);
@@ -176,6 +203,8 @@
       buttons.clear();
     }
     tiles.hidden = !home;
+    search.hidden = !searchable || Boolean(details);
+    if (home) query.value = "";
     showDetails(details);
     list.replaceChildren(...(details?.episodes ?? cards).map(button));
     if (moved) scrollTo(0, places.get(url) ?? 0);

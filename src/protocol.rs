@@ -12,6 +12,7 @@ pub enum TvCommand {
     Back,
     Select { card: String },
     ScrollTo { card: String },
+    Search { query: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -19,6 +20,7 @@ pub struct Page {
     #[serde(default)]
     pub home: bool,
     pub url: String,
+    pub searchable: bool,
     pub cards: Vec<Card>,
     pub details: Option<Details>,
 }

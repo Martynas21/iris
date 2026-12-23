@@ -1,8 +1,10 @@
 (action, id, sites) => {
   const site = sites.find((site) => site.host === location.hostname);
   if (action === "read") {
-    return { url: location.href, cards: [], details: null, ...site?.read() };
+    return { url: location.href, searchable: Boolean(site), cards: [], details: null, ...site?.read() };
   }
+
+  if (action === "search") return site?.search(id);
 
   const element = site?.find(id);
   if (!element) return "no_card";

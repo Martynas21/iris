@@ -1,6 +1,8 @@
 {
   host: "www.youtube.com",
 
+  search: (text) => `https://www.youtube.com/results?search_query=${encodeURIComponent(text)}`,
+
   links() {
     const links = new Map();
     for (const link of document.querySelectorAll('a[href^="/watch?v="], a[href^="/shorts/"]')) {

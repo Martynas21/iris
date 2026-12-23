@@ -1,13 +1,16 @@
 {
   host: "www.netflix.com",
 
+  search: (text) => `https://www.netflix.com/search?q=${encodeURIComponent(text)}`,
+
   modal: () => document.querySelector('[data-uia*="DETAIL_MODAL"]'),
 
   titles() {
     const titles = new Map();
-    for (const link of document.querySelectorAll('a[data-uia$="-card"][href*="jbv="]')) {
-      const id = `title:${new URL(link.href).searchParams.get("jbv")}`;
-      if (!titles.has(id)) titles.set(id, link);
+    for (const link of document.querySelectorAll("a[href]")) {
+      const number = link.href.match(/(?:[?&]jbv=|\/title\/|\/watch\/)(\d+)/)?.[1];
+      const id = `title:${number}`;
+      if (number && link.querySelector("img") && !titles.has(id)) titles.set(id, link);
     }
     return titles;
   },
@@ -21,7 +24,7 @@
     if (location.pathname.startsWith("/watch")) return {};
     const card = ([id, element]) => ({
       id,
-      title: element.ariaLabel ?? "",
+      title: element.ariaLabel || element.querySelector("img")?.alt || element.innerText.trim(),
       image: element.querySelector("img")?.currentSrc ?? "",
     });
     const modal = this.modal();

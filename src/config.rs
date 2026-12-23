@@ -17,6 +17,25 @@ pub struct Config {
     pub browser: Option<String>,
     pub profile_dir: Option<PathBuf>,
     pub tiles: Vec<Tile>,
+    #[serde(default)]
+    pub theme: Theme,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Hills,
+    Sea,
+}
+
+impl Theme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hills => "hills",
+            Self::Sea => "sea",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +105,22 @@ mod tests {
             toml::from_str::<Config>(&VALID.replace("https://www.netflix.com/browse", "nope"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn theme_is_hills_unless_set() {
+        let theme =
+            |line: &str| toml::from_str::<Config>(&format!("{line}\n{VALID}")).map(|c| c.theme);
+        assert_eq!(theme("").unwrap(), Theme::Hills);
+        assert_eq!(theme(r#"theme = "hills""#).unwrap(), Theme::Hills);
+        assert_eq!(theme(r#"theme = "sea""#).unwrap(), Theme::Sea);
+        assert!(
+            theme(r#"theme = "lava""#)
+                .unwrap_err()
+                .to_string()
+                .contains("sea")
+        );
+        assert_eq!(Theme::Sea.name(), "sea");
     }
 
     #[test]

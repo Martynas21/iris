@@ -76,6 +76,7 @@ struct TvPage<'a> {
     tiles: &'a [Tile],
     code: String,
     qr: Option<String>,
+    theme: &'static str,
 }
 
 #[derive(Template)]
@@ -121,6 +122,7 @@ async fn tv(
         tiles: &state.config.tiles,
         code,
         qr,
+        theme: state.config.theme.name(),
     })
 }
 
@@ -404,6 +406,7 @@ mod tests {
         assert!(!html.contains(":7777/rc"));
         assert!(html.contains(&iris.state.pairing.code(Instant::now())));
         assert!(html.contains("<svg"));
+        assert!(html.contains(r#"<body data-theme="hills">"#));
     }
 
     #[tokio::test]

@@ -31,3 +31,26 @@ test("the colours never jump, even at midnight", () => {
     a.sky.forEach((color, n) => rgb(color).forEach((v, c) => assert.ok(Math.abs(v - rgb(b.sky[n])[c]) <= 4, `${hour}`)));
   }
 });
+
+const neighbours = hours.map((hour, i) => [hour, hours[(i + 1) % hours.length]]);
+
+test("the light stays on the screen, with a strength from 0 to 1", () => {
+  for (const hour of hours) {
+    const { x, strength } = lightAt(hour);
+    assert.ok(x >= 0 && x <= 1, `x ${x} at ${hour}`);
+    assert.ok(strength >= 0 && strength <= 1, `strength ${strength} at ${hour}`);
+  }
+});
+
+test("the light fades rather than appearing or vanishing", () => {
+  for (const [hour, next] of neighbours) {
+    const [a, b] = [lightAt(hour), lightAt(next)];
+    assert.ok(Math.abs(a.strength - b.strength) <= 0.05, `${hour}`);
+    if (a.isSun !== b.isSun) assert.ok(a.strength < 0.05 && b.strength < 0.05, `swap at ${hour}`);
+  }
+});
+
+test("the light is at full strength in the middle of the day and night", () => {
+  assert.equal(lightAt(13).strength, 1);
+  assert.equal(lightAt(1).strength, 1);
+});

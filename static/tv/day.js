@@ -6,6 +6,9 @@ const SUNSET = 20;
 const TWILIGHT = 0.6;
 // The moon's crossing starts this long after sunset and ends as long before sunrise.
 const MOON_DELAY = 0.9;
+// The light is hidden at the first height and below, and fully shown at the second and above.
+const HIDDEN_HEIGHT = -0.11;
+const FULL_HEIGHT = 0.17;
 
 // Colours are "#rrggbb" strings or [red, green, blue] arrays; stars is an opacity.
 const day = {
@@ -109,13 +112,25 @@ export function paletteAt(hour) {
   );
 }
 
+// Eases from 0 at `from` to 1 at `to`.
+function smoothstep(from, to, value) {
+  const k = Math.min(1, Math.max(0, (value - from) / (to - from)));
+  return k * k * (3 - 2 * k);
+}
+
+// Hours since the moon started crossing, slightly negative from when the sun leaves until then.
+function hoursSinceMoonrise(hour) {
+  const early = MOON_DELAY - TWILIGHT;
+  return ((hour - SUNSET - MOON_DELAY + early + 24) % 24) - early;
+}
+
 // The sun crosses from left to right by day; the moon does the same by night.
 // x is a fraction of the screen's width; y, size and reach are fractions of its height.
 export function lightAt(hour) {
   const isSun = hour > SUNRISE - TWILIGHT && hour < SUNSET + TWILIGHT;
   const progress = isSun
     ? (hour - SUNRISE) / (SUNSET - SUNRISE)
-    : ((hour - SUNSET - MOON_DELAY + 24) % 24) / (24 - SUNSET + SUNRISE - 2 * MOON_DELAY);
+    : hoursSinceMoonrise(hour) / (24 - SUNSET + SUNRISE - 2 * MOON_DELAY);
   const height = Math.sin(Math.PI * progress);
   const aboveHorizon = Math.max(0, height);
   return {
@@ -123,6 +138,7 @@ export function lightAt(hour) {
     x: 0.12 + 0.76 * progress,
     y: 0.6 - 0.4 * height,
     height,
+    strength: smoothstep(HIDDEN_HEIGHT, FULL_HEIGHT, height),
     size: isSun ? 0.115 - 0.035 * aboveHorizon : 0.07,
     reach: isSun ? 0.44 - 0.19 * aboveHorizon : 0.27,
   };

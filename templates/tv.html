@@ -4,80 +4,66 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Iris</title>
+<link rel="icon" href="data:,">
 <style>
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    min-height: 100vh;
-    padding: 5vh 5vw;
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #000; }
+  body { color: #fff; font-family: "Avenir Next", Avenir, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+
+  .clock, .date, .apps, .pair { position: fixed; transition: opacity 0.5s; }
+  .swapping :is(.clock, .date, .apps, .pair) { opacity: 0; }
+  body:not([data-side]) :is(.clock, .date, .apps, .pair) { visibility: hidden; }
+
+  .clock { left: 5vw; top: 7vh; font-size: 24vh; line-height: 0.8; font-weight: 500; letter-spacing: -0.055em; white-space: nowrap; }
+  .date { left: 5.6vw; top: 29.5vh; font-size: 4vh; line-height: 1.2; font-weight: 500; white-space: nowrap; }
+  .apps {
+    left: 5.6vw;
+    bottom: 6vh;
     display: flex;
-    flex-direction: column;
-    background: #101217;
-    color: #f3f1ec;
-    font-family: system-ui, sans-serif;
-  }
-  h1 { margin: 0 0 6vh; font-size: 3vw; font-weight: 600; }
-  nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.5vw; }
-  a {
-    display: grid;
-    place-items: center;
-    aspect-ratio: 16 / 9;
-    border-radius: 1vw;
-    background: #252a35;
-    color: inherit;
-    font-size: 2.5vw;
+    flex-wrap: wrap;
+    column-gap: 3.5vw;
+    max-width: 40vw;
+    padding: 0;
+    list-style: none;
+    font-size: 5.6vh;
+    line-height: 1.1;
     font-weight: 600;
-    text-decoration: none;
   }
-  footer {
-    margin-top: auto;
-    padding-top: 5vh;
-    display: flex;
-    justify-content: end;
-    font-size: 1.6vw;
-    line-height: 1.5;
+  .apps li { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pair { right: 5.6vw; bottom: 6vh; display: flex; align-items: end; gap: 1.4vw; font-size: 2.6vh; font-weight: 500; text-align: right; }
+  .pair[hidden] { display: none; }
+  #code { font-size: 5.4vh; line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #code span + span { margin-left: 0.25em; }
+  #qr svg { display: block; width: 13vh; height: 13vh; }
+
+  [data-side="right"] :is(.clock, .date) { left: auto; right: 5.6vw; }
+
+  /* On the hills a few names fit along the bottom. Otherwise they go under the date. */
+  [data-theme="sea"] .apps { top: 41vh; bottom: auto; }
+  .apps:has(li:nth-child(5)) { top: 36vh; bottom: auto; max-height: 44vh; overflow: hidden; font-size: 4vh; }
+  [data-side="right"] .apps:has(li:nth-child(5)),
+  [data-theme="sea"][data-side="right"] .apps { left: auto; right: 5.6vw; justify-content: end; }
+  [data-theme="sea"][data-side="left"] .pair { right: auto; left: 5.6vw; flex-direction: row-reverse; text-align: left; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .clock, .date, .apps, .pair { transition: none; }
   }
-  #pairing { display: flex; align-items: end; gap: 2.5vw; }
-  #pairing[hidden] { display: none; }
-  #qr svg { display: block; width: 13vw; height: 13vw; border-radius: 0.6vw; }
-  #code { font-size: 4vw; font-weight: 600; line-height: 1; letter-spacing: 0.15em; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body data-theme="{{ theme }}">
-<h1>Iris</h1>
-<nav>
+<canvas aria-hidden="true"></canvas>
+<div class="clock"></div>
+<div class="date"></div>
+<ul class="apps">
 {% for tile in tiles %}
-<a href="{{ tile.url }}">{{ tile.name }}</a>
+<li>{{ tile.name }}</li>
 {% endfor %}
-</nav>
-<footer>
-<div id="pairing" hidden>
+</ul>
+<div class="pair" hidden>
 <div><span id="prompt"></span><div id="code"></div></div>
 <div id="qr" role="img" aria-label="QR code for the phone remote"></div>
 </div>
-</footer>
-<script>
-  const pairing = document.querySelector("#pairing");
-  const label = document.querySelector("#prompt");
-  const code = document.querySelector("#code");
-  const qr = document.querySelector("#qr");
-
-  async function updatePairing() {
-    try {
-      const response = await fetch("/tv/pairing");
-      if (!response.ok) return;
-      const visible = await response.json();
-      pairing.hidden = !visible;
-      if (!visible) return;
-      label.textContent = visible.qr ? "Scan to pair, or enter code" : "Pairing code";
-      code.textContent = visible.code;
-      qr.hidden = !visible.qr;
-      qr.innerHTML = visible.qr ?? "";
-    } catch {}
-  }
-
-  updatePairing();
-  setInterval(updatePairing, 2000);
-</script>
+<script type="module" src="/tv/page.js"></script>
 </body>
 </html>

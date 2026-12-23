@@ -103,10 +103,26 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/tv", get(tv))
         .route("/tv/pairing", get(tv_pairing))
+        .route(
+            "/tv/day.js",
+            get(script(include_str!("../static/tv/day.js"))),
+        )
+        .route(
+            "/tv/scene.js",
+            get(script(include_str!("../static/tv/scene.js"))),
+        )
+        .route(
+            "/tv/page.js",
+            get(script(include_str!("../static/tv/page.js"))),
+        )
         .route("/rc", get(rc))
         .route("/api/pair", post(pair))
         .route("/api/command", post(command))
         .with_state(state)
+}
+
+fn script(source: &'static str) -> impl IntoResponse + Clone {
+    ([(header::CONTENT_TYPE, "text/javascript")], source)
 }
 
 async fn tv(
@@ -331,6 +347,8 @@ mod tests {
         local: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))),
     };
 
+    const SCRIPTS: [&str; 3] = ["/tv/day.js", "/tv/scene.js", "/tv/page.js"];
+
     struct Iris {
         state: AppState,
         _folder: TempDir,
@@ -338,16 +356,21 @@ mod tests {
 
     impl Iris {
         fn new() -> Self {
+            Self::with_setting("")
+        }
+
+        fn with_setting(setting: &str) -> Self {
             let folder = TempDir::new().unwrap();
-            let config = toml::from_str(
+            let config = toml::from_str(&format!(
                 r#"
+                {setting}
                 server_port = 7777
                 debug_port = 9333
                 [[tiles]]
                 name = "<b>Films</b>"
                 url = "https://example.com/"
                 "#,
-            )
+            ))
             .unwrap();
             let pairing = Pairing::load(folder.path().join("devices.toml")).unwrap();
             Self {
@@ -432,10 +455,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_tv_page_uses_the_configured_theme() {
+    async fn tv_page_has_the_theme_and_its_scripts() {
+        for (setting, theme) in [("", "hills"), (r#"theme = "sea""#, "sea")] {
+            let iris = Iris::with_setting(setting);
+            let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
+            assert!(html.contains(&format!(r#"data-theme="{theme}""#)));
+            assert!(html.contains("/tv/page.js"));
+        }
         let iris = Iris::new();
-        let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
-        assert!(html.contains(r#"<body data-theme="hills">"#));
+        for path in SCRIPTS {
+            let response = iris.get(MAC, "127.0.0.1:7777", path).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "text/javascript");
+        }
     }
 
     #[tokio::test]

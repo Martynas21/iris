@@ -12,11 +12,11 @@ const FULL_HEIGHT = 0.17;
 
 // Colours are "#rrggbb" strings or [red, green, blue] arrays; stars is an opacity.
 const day = {
-  sky: ["#2f7fbd", "#6db4d8", "#cfe8e6"],
+  sky: ["#2474b8", "#5aa9d6", "#b4dbe2"],
   glow: "#fffbe6",
-  far: [142, 186, 190],
+  far: [112, 170, 196],
   near: [20, 84, 66],
-  water: ["#8cc4d0", "#1d6285"],
+  water: ["#72b4c8", "#1a5f85"],
   rays: ["#fff6cf", "#ffffff", "#ffe39a"],
   cloud: [255, 255, 255],
   stars: 0,
@@ -24,7 +24,7 @@ const day = {
 const morning = {
   sky: ["#3f8fbd", "#8cc3d2", "#f6dfb4"],
   glow: "#fff2c4",
-  far: [150, 190, 196],
+  far: [140, 186, 204],
   near: [22, 74, 66],
   water: ["#a9cfd0", "#256a80"],
   rays: ["#fff0b8", "#ffffff", "#ffd57e"],
@@ -125,6 +125,7 @@ function hoursSinceMoonrise(hour) {
 }
 
 // The sun crosses from left to right by day; the moon does the same by night.
+// The rays are shortest in the middle, where the light passes close to the clock.
 // x is a fraction of the screen's width; y, size and reach are fractions of its height.
 export function lightAt(hour) {
   const isSun = hour > SUNRISE - TWILIGHT && hour < SUNSET + TWILIGHT;
@@ -140,7 +141,7 @@ export function lightAt(hour) {
     height,
     strength: smoothstep(HIDDEN_HEIGHT, FULL_HEIGHT, height),
     size: isSun ? 0.115 - 0.035 * aboveHorizon : 0.07,
-    reach: isSun ? 0.44 - 0.19 * aboveHorizon : 0.27,
+    reach: isSun ? 0.44 - 0.23 * aboveHorizon : 0.27 - 0.06 * aboveHorizon,
   };
 }
 

@@ -10,6 +10,33 @@ pub enum TvCommand {
     VolumeDown,
     Mute,
     Back,
+    Select { card: String },
+    ScrollTo { card: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Page {
+    #[serde(default)]
+    pub home: bool,
+    pub url: String,
+    pub cards: Vec<Card>,
+    pub details: Option<Details>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Card {
+    pub id: String,
+    pub title: String,
+    pub image: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Details {
+    #[serde(flatten)]
+    pub card: Card,
+    pub synopsis: String,
+    pub play: Option<String>,
+    pub episodes: Vec<Card>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -24,6 +51,7 @@ pub enum Status {
     Playing,
     Paused,
     NoVideo,
+    NoCard,
     Volume(u8),
     Muted,
     Done,

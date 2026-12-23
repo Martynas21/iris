@@ -15,7 +15,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use crate::{
     config::Config,
     platform,
-    protocol::{Outcome, Status},
+    protocol::{Outcome, Page, Status},
 };
 
 const TOGGLE_PLAYBACK: &str = r#"
@@ -58,6 +58,16 @@ const WRITE_AUDIO: &str = r##"
   video.muted = muted;
 }
 "##;
+
+const PAGE: &str = concat!(
+    "(action, id) => (",
+    include_str!("page.js"),
+    ")(action, id, [",
+    include_str!("sites/youtube.js"),
+    ",",
+    include_str!("sites/netflix.js"),
+    "])"
+);
 
 const VOLUME_STEP: u8 = 10;
 
@@ -141,6 +151,28 @@ impl Session {
         Ok(Outcome { status })
     }
 
+    pub async fn read_page(&self) -> Result<Page> {
+        let page = self.evaluate(&format!(r#"({PAGE})("read")"#)).await?;
+        let mut page: Page = serde_json::from_value(page).context("unexpected page contents")?;
+        page.home = page.url == self.tv_url;
+        Ok(page)
+    }
+
+    pub async fn select_card(&self, id: &str) -> Result<Outcome> {
+        self.use_card("select", id).await
+    }
+
+    pub async fn scroll_to_card(&self, id: &str) -> Result<Outcome> {
+        self.use_card("scroll", id).await
+    }
+
+    async fn use_card(&self, action: &str, id: &str) -> Result<Outcome> {
+        let (action, id) = (json!(action), json!(id));
+        let status = self.evaluate(&format!("({PAGE})({action}, {id})")).await?;
+        let status = serde_json::from_value(status).context("unexpected card result")?;
+        Ok(Outcome { status })
+    }
+
     pub async fn back(&self) -> Result<Outcome> {
         let history = self.call("Page.getNavigationHistory", json!({})).await?;
         if let Some(entry) = previous_entry(&history, &self.tv_url) {
@@ -214,6 +246,7 @@ pub async fn open_session(config: &Config, browser: &str) -> Result<Session> {
         "--no-first-run".to_owned(),
         "--no-default-browser-check".to_owned(),
         "--no-startup-window".to_owned(),
+        "--disable-backgrounding-occluded-windows".to_owned(),
     ];
     platform::launch_in_background(browser, &profiles.join(name), &args).await?;
 

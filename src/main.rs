@@ -184,6 +184,7 @@ async fn send(config: &Config, command: TvCommand) -> Result<()> {
             Status::Playing => "Playing".to_owned(),
             Status::Paused => "Paused".to_owned(),
             Status::NoVideo => "No video on this page".to_owned(),
+            Status::NoCard => "That card is no longer on the TV".to_owned(),
             Status::Volume(level) => format!("Volume {level}%"),
             Status::Muted => "Muted".to_owned(),
             Status::Done => "Done".to_owned(),

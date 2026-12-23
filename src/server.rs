@@ -21,7 +21,7 @@ use crate::{
     browser::{Session, VolumeChange},
     config::{Config, Tile},
     pairing::{PairError, Pairing},
-    protocol::{Outcome, TvCommand},
+    protocol::{Outcome, Page, TvCommand},
 };
 
 #[derive(Clone)]
@@ -100,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .route("/tv/code", get(tv_code))
         .route("/rc", get(rc))
         .route("/api/pair", post(pair))
+        .route("/api/page", get(page))
         .route("/api/command", post(command))
         .with_state(state)
 }
@@ -207,22 +208,43 @@ fn render(page: &impl Template) -> Response {
     }
 }
 
+async fn page(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
+    headers: HeaderMap,
+) -> Result<Json<Page>, (StatusCode, String)> {
+    let session = controlled_session(&state, connection, &headers)?;
+    session
+        .read_page()
+        .await
+        .map(Json)
+        .map_err(|error| (StatusCode::BAD_GATEWAY, format!("{error:#}")))
+}
+
+fn controlled_session<'a>(
+    state: &'a AppState,
+    connection: Connection,
+    headers: &HeaderMap,
+) -> Result<&'a Session, (StatusCode, String)> {
+    if !is_known_address(state, connection, headers) {
+        return Err((StatusCode::FORBIDDEN, "request not allowed".into()));
+    }
+    if !may_control(state, connection, headers) {
+        return Err((StatusCode::UNAUTHORIZED, "this phone isn't paired".into()));
+    }
+    state.session.get().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the TV session is still starting".to_owned(),
+    ))
+}
+
 async fn command(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<Connection>,
     headers: HeaderMap,
     Json(command): Json<TvCommand>,
 ) -> Result<Json<Outcome>, (StatusCode, String)> {
-    if !is_known_address(&state, connection, &headers) {
-        return Err((StatusCode::FORBIDDEN, "request not allowed".into()));
-    }
-    if !may_control(&state, connection, &headers) {
-        return Err((StatusCode::UNAUTHORIZED, "this phone isn't paired".into()));
-    }
-    let session = state.session.get().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the TV session is still starting".to_owned(),
-    ))?;
+    let session = controlled_session(&state, connection, &headers)?;
     let result = match command {
         TvCommand::Home => session.navigate(&state.config.tv_url()).await,
         TvCommand::PlayPause => session.toggle_playback().await,
@@ -230,6 +252,8 @@ async fn command(
         TvCommand::VolumeDown => session.change_volume(VolumeChange::Down).await,
         TvCommand::Mute => session.change_volume(VolumeChange::ToggleMute).await,
         TvCommand::Back => session.back().await,
+        TvCommand::Select { card } => session.select_card(&card).await,
+        TvCommand::ScrollTo { card } => session.scroll_to_card(&card).await,
         TvCommand::Open { tile } => {
             let tile = state
                 .config

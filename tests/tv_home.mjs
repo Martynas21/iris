@@ -20,11 +20,15 @@ const MAX_LUMINANCE = 0.3;
 // Moments, in milliseconds of motion, at which the clouds are in different places.
 const MOMENTS = [0, 47_000, 93_000, 140_000, 186_000, 233_000];
 const THEMES = ["hills", "sea"];
-const HOURS = [...Array(24).keys(), 12 + 50 / 60, 13 + 10 / 60];
+const HOURS = [...Array(24).keys(), 7.5, 8.5, 9.5, 12 + 50 / 60, 13 + 10 / 60];
+const longNames = (count) => Array.from({ length: count }, (_, i) => "ABCDEFGHIJ"[i] + "bcdefghijklmnopqrstuvwx");
+// Three long names make the tallest list along the bottom of the hills. From four, they go under the date.
 const APPS = {
   none: [],
   two: ["Netflix", "YouTube"],
-  ten: Array.from({ length: 10 }, (_, i) => "ABCDEFGHIJ"[i] + "bcdefghijklmnopqrstuvwx"),
+  three: longNames(3),
+  four: longNames(4),
+  ten: longNames(10),
 };
 const PAIRING = {
   code: "482913",
@@ -168,6 +172,34 @@ function measureBoxes() {
       return [name, { left, top, right, bottom }];
     }),
   );
+}
+
+// The text that should be on the page but can't be seen.
+function findMissingText(names) {
+  const missing = [];
+  const isShown = (element) => {
+    const { width, height } = element.getBoundingClientRect();
+    const isVisible = element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    return isVisible && width > 0 && height > 0 && element.textContent.trim() !== "";
+  };
+  for (const selector of [".clock", ".date", ".pair", ...(names.length ? [".apps"] : [])]) {
+    if (!isShown(document.querySelector(selector))) missing.push(`${selector} is empty or hidden`);
+  }
+  const list = document.querySelector(".apps").getBoundingClientRect();
+  const items = [...document.querySelectorAll(".apps li")];
+  for (const name of names) {
+    const item = items.find((li) => li.textContent === name);
+    if (!item || !isShown(item)) {
+      missing.push(`${name} isn't shown`);
+      continue;
+    }
+    const box = item.getBoundingClientRect();
+    // Browsers round positions to fractions of a pixel.
+    const isInside =
+      box.left >= list.left - 0.5 && box.right <= list.right + 0.5 && box.top >= list.top - 0.5 && box.bottom <= list.bottom + 0.5;
+    if (!isInside) missing.push(`${name} is cut off by the edge of .apps`);
+  }
+  return missing;
 }
 
 // The 95th percentile of the scene's luminance behind each box. The canvas holds no text.
@@ -398,6 +430,7 @@ function checks(address, pairing) {
         add(name, async (tab) => {
           await tab.load(page(theme, apps), { label: name, hour });
           const boxes = await tab.run(measureBoxes);
+          for (const problem of await tab.run(findMissingText, APPS[apps])) fail(name, problem);
           checkBoxes(name, boxes);
           checkClearance(name, hour, boxes[".clock"]);
           if (apps !== "none") {
@@ -407,7 +440,7 @@ function checks(address, pairing) {
             }
           }
           if (folder && apps !== "none") {
-            await tab.screenshot(join(folder, `${theme}-${clock(hour).replace(":", "")}${apps === "ten" ? "-ten" : ""}.png`));
+            await tab.screenshot(join(folder, `${theme}-${clock(hour).replace(":", "")}${apps === "two" ? "" : `-${apps}`}.png`));
           }
         });
       }

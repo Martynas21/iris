@@ -39,10 +39,12 @@
 
   [data-side="right"] :is(.clock, .date) { left: auto; right: 5.6vw; }
 
-  /* On the hills a few names fit along the bottom. Otherwise they go under the date. */
-  [data-theme="sea"] .apps { top: 41vh; bottom: auto; }
-  .apps:has(li:nth-child(5)) { top: 36vh; bottom: auto; max-height: 44vh; overflow: hidden; font-size: 4vh; }
-  [data-side="right"] .apps:has(li:nth-child(5)),
+  /* On the hills up to three names go along the bottom. More would reach the pale hills, so they go
+     under the date, where the scene is darkened. On the sea they always do. */
+  [data-theme="sea"] .apps,
+  .apps:has(li:nth-child(4)) { top: 41vh; bottom: auto; }
+  .apps:has(li:nth-child(5)) { top: 36vh; max-height: 44vh; overflow: hidden; font-size: 4vh; }
+  [data-side="right"] .apps:has(li:nth-child(4)),
   [data-theme="sea"][data-side="right"] .apps { left: auto; right: 5.6vw; justify-content: end; }
   [data-theme="sea"][data-side="left"] .pair { right: auto; left: 5.6vw; flex-direction: row-reverse; text-align: left; }
 

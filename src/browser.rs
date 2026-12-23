@@ -31,6 +31,68 @@ const TOGGLE_PLAYBACK: &str = r#"
 })()
 "#;
 
+const READ_AUDIO: &str = r##"
+(() => {
+  const video = document.querySelector("video");
+  if (!video) return null;
+  const youtube = document.querySelector("#movie_player");
+  if (youtube?.getVolume) {
+    return { level: Math.round(youtube.getVolume()), muted: youtube.isMuted() };
+  }
+  return { level: Math.round(video.volume * 100), muted: video.muted };
+})()
+"##;
+
+const WRITE_AUDIO: &str = r##"
+(level, muted) => {
+  const youtube = document.querySelector("#movie_player");
+  if (youtube?.setVolume) {
+    youtube.setVolume(level);
+    if (muted) youtube.mute();
+    else youtube.unMute();
+    return;
+  }
+  const video = document.querySelector("video");
+  if (!video) return;
+  video.volume = level / 100;
+  video.muted = muted;
+}
+"##;
+
+const VOLUME_STEP: u8 = 10;
+
+#[derive(Clone, Copy)]
+pub enum VolumeChange {
+    Up,
+    Down,
+    ToggleMute,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+struct Audio {
+    level: u8,
+    muted: bool,
+}
+
+impl Audio {
+    fn after(self, change: VolumeChange) -> Self {
+        match change {
+            VolumeChange::Up => Self {
+                level: self.level.saturating_add(VOLUME_STEP).min(100),
+                muted: false,
+            },
+            VolumeChange::Down => Self {
+                level: self.level.saturating_sub(VOLUME_STEP),
+                ..self
+            },
+            VolumeChange::ToggleMute => Self {
+                muted: !self.muted,
+                ..self
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Version {
     #[serde(rename = "webSocketDebuggerUrl")]
@@ -55,19 +117,53 @@ impl Session {
     }
 
     pub async fn toggle_playback(&self) -> Result<Outcome> {
+        let status = serde_json::from_value(self.evaluate(TOGGLE_PLAYBACK).await?)
+            .context("unexpected play/pause result")?;
+        Ok(Outcome { status })
+    }
+
+    pub async fn change_volume(&self, change: VolumeChange) -> Result<Outcome> {
+        let current: Option<Audio> = serde_json::from_value(self.evaluate(READ_AUDIO).await?)
+            .context("unexpected volume result")?;
+        let Some(current) = current else {
+            return Ok(Outcome {
+                status: Status::NoVideo,
+            });
+        };
+        let Audio { level, muted } = current.after(change);
+        let write = format!("({WRITE_AUDIO})({level}, {muted})");
+        self.evaluate(&write).await?;
+        let status = if muted {
+            Status::Muted
+        } else {
+            Status::Volume(level)
+        };
+        Ok(Outcome { status })
+    }
+
+    pub async fn back(&self) -> Result<Outcome> {
+        let history = self.call("Page.getNavigationHistory", json!({})).await?;
+        if let Some(entry) = previous_entry(&history, &self.tv_url) {
+            let params = json!({ "entryId": entry });
+            self.call("Page.navigateToHistoryEntry", params).await?;
+        }
+        Ok(Outcome {
+            status: Status::Done,
+        })
+    }
+
+    async fn evaluate(&self, expression: &str) -> Result<Value> {
         let params = json!({
-            "expression": TOGGLE_PLAYBACK,
+            "expression": expression,
             "awaitPromise": true,
             "returnByValue": true,
             "userGesture": true,
         });
         let mut result = self.call("Runtime.evaluate", params).await?;
         if let Some(details) = result.get("exceptionDetails") {
-            bail!("the page refused play/pause: {details}");
+            bail!("the page refused the command: {details}");
         }
-        let status = serde_json::from_value(result["result"]["value"].take())
-            .context("unexpected play/pause result")?;
-        Ok(Outcome { status })
+        Ok(result["result"]["value"].take())
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -89,6 +185,15 @@ impl Session {
         }
         Ok(target_id.clone())
     }
+}
+
+fn previous_entry(history: &Value, tv_url: &str) -> Option<i64> {
+    let current = usize::try_from(history["currentIndex"].as_u64()?).ok()?;
+    let entries = history["entries"].as_array()?;
+    if entries.get(current)?["url"] == tv_url {
+        return None;
+    }
+    entries.get(current.checked_sub(1)?)?["id"].as_i64()
 }
 
 pub async fn ensure_port_is_free(port: u16, setting: &str) -> Result<()> {
@@ -211,4 +316,56 @@ async fn call(url: &str, method: &str, params: Value) -> Result<Value> {
     timeout(Duration::from_secs(15), exchange)
         .await
         .with_context(|| format!("{method} timed out"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_stays_between_0_and_100() {
+        let audio = |level| Audio {
+            level,
+            muted: false,
+        };
+        assert_eq!(audio(50).after(VolumeChange::Up), audio(60));
+        assert_eq!(audio(50).after(VolumeChange::Down), audio(40));
+        assert_eq!(audio(95).after(VolumeChange::Up), audio(100));
+        assert_eq!(audio(100).after(VolumeChange::Up), audio(100));
+        assert_eq!(audio(5).after(VolumeChange::Down), audio(0));
+        assert_eq!(audio(0).after(VolumeChange::Down), audio(0));
+    }
+
+    #[test]
+    fn unmuting_restores_the_previous_level() {
+        let audio = Audio {
+            level: 70,
+            muted: false,
+        };
+        let muted = audio.after(VolumeChange::ToggleMute);
+        assert!(muted.muted);
+        assert_eq!(muted.after(VolumeChange::ToggleMute), audio);
+        assert!(!muted.after(VolumeChange::Up).muted);
+        assert!(muted.after(VolumeChange::Down).muted);
+    }
+
+    #[test]
+    fn back_goes_to_the_previous_page_but_never_leaves_the_home_page() {
+        let tv = "http://127.0.0.1:7777/tv";
+        let history = |current: usize| {
+            json!({
+                "currentIndex": current,
+                "entries": [
+                    { "id": 10, "url": "https://example.com/first" },
+                    { "id": 11, "url": tv },
+                    { "id": 12, "url": "https://example.com/browse" },
+                    { "id": 13, "url": "https://example.com/watch" },
+                ],
+            })
+        };
+        assert_eq!(previous_entry(&history(3), tv), Some(12));
+        assert_eq!(previous_entry(&history(2), tv), Some(11));
+        assert_eq!(previous_entry(&history(1), tv), None);
+        assert_eq!(previous_entry(&history(0), tv), None);
+    }
 }

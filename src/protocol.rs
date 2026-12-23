@@ -6,6 +6,10 @@ pub enum TvCommand {
     Home,
     PlayPause,
     Open { tile: String },
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    Back,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -20,4 +24,7 @@ pub enum Status {
     Playing,
     Paused,
     NoVideo,
+    Volume(u8),
+    Muted,
+    Done,
 }

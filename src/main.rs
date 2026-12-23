@@ -6,10 +6,11 @@ mod protocol;
 mod server;
 
 use std::{
+    fs,
     future::pending,
     io::{self, IsTerminal, Write},
     net::Ipv4Addr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
@@ -36,7 +37,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     #[command(about = "Start Iris and open a TV session")]
-    Run,
+    Run {
+        #[arg(long, help = "Ask which browser to use, even if one is saved")]
+        choose_browser: bool,
+    },
     #[command(about = "Open a tile on the TV")]
     Open { tile: String },
     #[command(about = "Play or pause the video on the TV")]
@@ -49,11 +53,8 @@ async fn main() -> Result<()> {
     let config = Config::load(&cli.config)?;
 
     match cli.command {
-        Command::Run => {
-            let browser = match &config.browser {
-                Some(browser) => browser.clone(),
-                None => choose_browser()?,
-            };
+        Command::Run { choose_browser } => {
+            let browser = select_browser(&config, choose_browser)?;
             run(config, &browser).await
         }
         Command::Open { tile } => send(&config, TvCommand::Open { tile }).await,
@@ -61,8 +62,32 @@ async fn main() -> Result<()> {
     }
 }
 
-fn choose_browser() -> Result<String> {
-    let browsers = platform::installed_browsers();
+fn select_browser(config: &Config, ask: bool) -> Result<String> {
+    let installed = platform::installed_browsers();
+    let path = config.profile_dir()?.join("last-browser");
+    if !ask {
+        if let Some(browser) = &config.browser {
+            return Ok(browser.clone());
+        }
+        if let Some(browser) = saved_browser(&path, &installed) {
+            println!("Using {browser}. To change it, run iris run --choose-browser.");
+            return Ok(browser);
+        }
+    }
+    let browser = prompt_for_browser(&installed)?;
+    platform::write_private(&path, &browser)
+        .with_context(|| format!("could not save {}", path.display()))?;
+    Ok(browser)
+}
+
+fn saved_browser(path: &Path, installed: &[&str]) -> Option<String> {
+    let saved = fs::read_to_string(path).ok()?;
+    installed
+        .contains(&saved.trim())
+        .then(|| saved.trim().to_owned())
+}
+
+fn prompt_for_browser(browsers: &[&str]) -> Result<String> {
     ensure!(
         !browsers.is_empty(),
         "no supported browser found; Iris needs a Chromium browser such as Chrome or Opera"
@@ -155,11 +180,35 @@ async fn send(config: &Config, command: TvCommand) -> Result<()> {
     println!(
         "{}",
         match outcome.status {
-            Status::Opened => "Opened",
-            Status::Playing => "Playing",
-            Status::Paused => "Paused",
-            Status::NoVideo => "No video on this page",
+            Status::Opened => "Opened".to_owned(),
+            Status::Playing => "Playing".to_owned(),
+            Status::Paused => "Paused".to_owned(),
+            Status::NoVideo => "No video on this page".to_owned(),
+            Status::Volume(level) => format!("Volume {level}%"),
+            Status::Muted => "Muted".to_owned(),
+            Status::Done => "Done".to_owned(),
         }
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn saved_browser_is_used_only_while_installed() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("last-browser");
+        let installed = ["Google Chrome", "Opera GX"];
+        assert_eq!(saved_browser(&path, &installed), None);
+        platform::write_private(&path, "Opera GX").unwrap();
+        assert_eq!(
+            saved_browser(&path, &installed).as_deref(),
+            Some("Opera GX")
+        );
+        assert_eq!(saved_browser(&path, &["Google Chrome"]), None);
+    }
 }

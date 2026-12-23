@@ -29,7 +29,6 @@
     font-weight: 600;
     text-decoration: none;
   }
-  a:focus { outline: 0.4vw solid #f3f1ec; outline-offset: 0.5vw; }
   footer {
     margin-top: auto;
     padding-top: 5vh;
@@ -47,7 +46,7 @@
 <h1>Iris</h1>
 <nav>
 {% for tile in tiles %}
-<a href="{{ tile.url }}"{% if loop.first %} autofocus{% endif %}>{{ tile.name }}</a>
+<a href="{{ tile.url }}">{{ tile.name }}</a>
 {% endfor %}
 </nav>
 <footer>

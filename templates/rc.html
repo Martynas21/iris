@@ -35,6 +35,7 @@
   button:focus-visible { outline: 3px solid #f3f1ec; outline-offset: 3px; }
   #tiles { display: grid; gap: 1rem; }
   #controls { display: grid; gap: 1rem; margin-top: auto; }
+  .row { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 1rem; }
   #play { min-height: 6rem; background: #f3f1ec; color: #101217; }
   #status { min-height: 1.5em; margin: 0; overflow-wrap: anywhere; }
 </style>
@@ -48,12 +49,21 @@
 </div>
 <p id="status" role="status"></p>
 <div id="controls">
+<div class="row">
+<button data-command="back">Back</button>
 <button data-command="home">Home</button>
+</div>
+<div class="row">
+<button data-command="volume_down" aria-label="Volume down">Vol −</button>
+<button data-command="mute">Mute</button>
+<button data-command="volume_up" aria-label="Volume up">Vol +</button>
+</div>
 <button data-command="play_pause" id="play">Play/Pause</button>
 </div>
 <script>
   const status = document.querySelector("#status");
-  const labels = { opened: "Opened", playing: "Playing", paused: "Paused", no_video: "No video on this page" };
+  const labels = { opened: "Opened", playing: "Playing", paused: "Paused", no_video: "No video on this page", muted: "Muted", done: "" };
+  const describe = (status) => labels[status] ?? `Volume ${status.volume}%`;
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button) return;
@@ -65,7 +75,7 @@
         body: JSON.stringify(button.dataset),
       });
       if (response.status === 401) return location.reload();
-      status.textContent = response.ok ? labels[(await response.json()).status] : await response.text();
+      status.textContent = response.ok ? describe((await response.json()).status) : await response.text();
     } catch {
       status.textContent = "Iris isn't running";
     }

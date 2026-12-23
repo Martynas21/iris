@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 
 use crate::{
-    browser::Session,
+    browser::{Session, VolumeChange},
     config::{Config, Tile},
     pairing::{PairError, Pairing},
     protocol::{Outcome, TvCommand},
@@ -226,6 +226,10 @@ async fn command(
     let result = match command {
         TvCommand::Home => session.navigate(&state.config.tv_url()).await,
         TvCommand::PlayPause => session.toggle_playback().await,
+        TvCommand::VolumeUp => session.change_volume(VolumeChange::Up).await,
+        TvCommand::VolumeDown => session.change_volume(VolumeChange::Down).await,
+        TvCommand::Mute => session.change_volume(VolumeChange::ToggleMute).await,
+        TvCommand::Back => session.back().await,
         TvCommand::Open { tile } => {
             let tile = state
                 .config
@@ -293,6 +297,14 @@ mod tests {
     use super::*;
 
     const HOME: &str = r#"{"command":"home"}"#;
+    const BUTTONS: [&str; 6] = [
+        "volume_up",
+        "volume_down",
+        "mute",
+        "back",
+        "home",
+        "play_pause",
+    ];
     const MAC: Connection = Connection {
         peer: IpAddr::V4(Ipv4Addr::LOCALHOST),
         local: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
@@ -476,6 +488,34 @@ mod tests {
                 iris.command(PHONE, &headers).await,
                 StatusCode::SERVICE_UNAVAILABLE
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_buttons_send_known_commands() {
+        let iris = Iris::new();
+        let html = text(iris.get(MAC, "localhost:7777", "/rc").await).await;
+        for name in BUTTONS {
+            assert!(
+                html.contains(&format!(r#"data-command="{name}""#)),
+                "{name}"
+            );
+            let command = format!(r#"{{"command":"{name}"}}"#);
+            assert!(
+                serde_json::from_str::<TvCommand>(&command).is_ok(),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unpaired_phones_cannot_use_any_button() {
+        let iris = Iris::new();
+        for name in BUTTONS {
+            let headers = [(header::HOST, "192.168.1.10:7777")];
+            let body = format!(r#"{{"command":"{name}"}}"#);
+            let response = iris.post(PHONE, "/api/command", &headers, body).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
         }
     }
 }

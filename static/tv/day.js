@@ -6,7 +6,7 @@ const SUNSET = 20;
 const TWILIGHT = 0.6;
 // The moon's crossing starts this long after sunset and ends as long before sunrise.
 const MOON_DELAY = 0.9;
-// The light is hidden at the first height and below, and fully shown at the second and above.
+// The glow, rays and reflection are gone at the first height and below, and full at the second.
 const HIDDEN_HEIGHT = -0.11;
 const FULL_HEIGHT = 0.17;
 
@@ -137,7 +137,8 @@ export function lightAt(hour) {
   return {
     isSun,
     x: 0.12 + 0.76 * progress,
-    y: 0.6 - 0.4 * height,
+    // Below the horizon it sinks faster, so it's out of sight when the sun and moon swap.
+    y: 0.6 - (height < 0 ? 1.4 : 0.4) * height,
     height,
     strength: smoothstep(HIDDEN_HEIGHT, FULL_HEIGHT, height),
     size: isSun ? 0.115 - 0.035 * aboveHorizon : 0.07,

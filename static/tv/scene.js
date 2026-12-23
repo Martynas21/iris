@@ -184,11 +184,8 @@ function drawGlow({ c, width, height, palette, light, lightX, lightY }, radius, 
 }
 
 function drawLight(view, radius) {
-  const { c, palette, light, lightX, lightY } = view;
-  c.globalAlpha = light.strength;
-  c.fillStyle = palette.glow;
-  drawDisc(view, lightX, lightY, radius);
-  c.globalAlpha = 1;
+  view.c.fillStyle = view.palette.glow;
+  drawDisc(view, view.lightX, view.lightY, radius);
 }
 
 function drawClouds(view) {

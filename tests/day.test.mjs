@@ -54,3 +54,12 @@ test("the light is at full strength in the middle of the day and night", () => {
   assert.equal(lightAt(13).strength, 1);
   assert.equal(lightAt(1).strength, 1);
 });
+
+test("the sun and moon are out of sight when they swap", () => {
+  for (const [hour, next] of neighbours) {
+    const [a, b] = [lightAt(hour), lightAt(next)];
+    if (a.isSun === b.isSun) continue;
+    // The sea's horizon is at 0.62.
+    for (const { y, size } of [a, b]) assert.ok(y - size >= 0.64, `top at ${y - size} around ${hour}`);
+  }
+});

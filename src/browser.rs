@@ -116,6 +116,11 @@ impl Session {
         })
     }
 
+    pub async fn is_home(&self) -> Result<bool> {
+        let location = self.evaluate("location.href").await?;
+        Ok(location.as_str() == Some(self.tv_url.as_str()))
+    }
+
     pub async fn toggle_playback(&self) -> Result<Outcome> {
         let status = serde_json::from_value(self.evaluate(TOGGLE_PLAYBACK).await?)
             .context("unexpected play/pause result")?;

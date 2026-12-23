@@ -14,14 +14,14 @@ use axum::{
     serve::IncomingStream,
 };
 use qrcode::{QrCode, render::svg};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
 use crate::{
     browser::{Session, VolumeChange},
     config::{Config, Tile},
     pairing::{PairError, Pairing},
-    protocol::{Outcome, TvCommand},
+    protocol::{Outcome, Status, TvCommand},
 };
 
 #[derive(Clone)]
@@ -74,9 +74,13 @@ struct PairRequest {
 #[template(path = "tv.html")]
 struct TvPage<'a> {
     tiles: &'a [Tile],
+    theme: &'static str,
+}
+
+#[derive(Serialize)]
+struct VisibleCode {
     code: String,
     qr: Option<String>,
-    theme: &'static str,
 }
 
 #[derive(Template)]
@@ -98,7 +102,7 @@ const NOT_ALLOWED: Rejection = (StatusCode::FORBIDDEN, "request not allowed");
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/tv", get(tv))
-        .route("/tv/code", get(tv_code))
+        .route("/tv/pairing", get(tv_pairing))
         .route("/rc", get(rc))
         .route("/api/pair", post(pair))
         .route("/api/command", post(command))
@@ -113,15 +117,8 @@ async fn tv(
     if !is_this_computer(&state, connection, &headers) {
         return NOT_ALLOWED.into_response();
     }
-    let code = state.pairing.code(Instant::now());
-    let qr = state
-        .remote_urls()
-        .last()
-        .and_then(|url| qr_svg(url, &code));
     render(&TvPage {
         tiles: &state.config.tiles,
-        code,
-        qr,
         theme: state.config.theme.name(),
     })
 }
@@ -131,15 +128,22 @@ fn qr_svg(url: &str, code: &str) -> Option<String> {
     Some(qr.render::<svg::Color>().build())
 }
 
-async fn tv_code(
+async fn tv_pairing(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<Connection>,
     headers: HeaderMap,
-) -> Result<String, Rejection> {
+) -> Result<Json<Option<VisibleCode>>, Rejection> {
     if !is_this_computer(&state, connection, &headers) {
         return Err(NOT_ALLOWED);
     }
-    Ok(state.pairing.code(Instant::now()))
+    let visible = state.pairing.visible_code(Instant::now()).map(|code| {
+        let qr = state
+            .remote_urls()
+            .last()
+            .and_then(|url| qr_svg(url, &code));
+        VisibleCode { code, qr }
+    });
+    Ok(Json(visible))
 }
 
 async fn rc(
@@ -232,6 +236,7 @@ async fn command(
         TvCommand::VolumeDown => session.change_volume(VolumeChange::Down).await,
         TvCommand::Mute => session.change_volume(VolumeChange::ToggleMute).await,
         TvCommand::Back => session.back().await,
+        TvCommand::ShowPairing => show_pairing(&state, session).await,
         TvCommand::Open { tile } => {
             let tile = state
                 .config
@@ -243,6 +248,16 @@ async fn command(
     result
         .map(Json)
         .map_err(|error| (StatusCode::BAD_GATEWAY, format!("{error:#}")))
+}
+
+async fn show_pairing(state: &AppState, session: &Session) -> anyhow::Result<Outcome> {
+    state.pairing.show(Instant::now());
+    if !matches!(session.is_home().await, Ok(true)) {
+        session.navigate(&state.config.tv_url()).await?;
+    }
+    Ok(Outcome {
+        status: Status::PairingShown,
+    })
 }
 
 fn is_known_address(state: &AppState, connection: Connection, headers: &HeaderMap) -> bool {
@@ -400,19 +415,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tv_shows_the_code_and_qr_without_addresses() {
+    async fn the_tv_can_read_the_code_and_qr() {
+        let iris = Iris::new();
+        let code = iris.state.pairing.code(Instant::now());
+        let body = text(iris.get(MAC, "127.0.0.1:7777", "/tv/pairing").await).await;
+        assert!(body.contains(&code));
+        assert!(body.contains("<svg"));
+        assert!(!body.contains(":7777/rc"));
+
+        iris.state
+            .pairing
+            .pair(&code, "Phone", Instant::now())
+            .unwrap();
+        let body = text(iris.get(MAC, "127.0.0.1:7777", "/tv/pairing").await).await;
+        assert_eq!(body, "null");
+    }
+
+    #[tokio::test]
+    async fn the_tv_page_uses_the_configured_theme() {
         let iris = Iris::new();
         let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
-        assert!(!html.contains(":7777/rc"));
-        assert!(html.contains(&iris.state.pairing.code(Instant::now())));
-        assert!(html.contains("<svg"));
         assert!(html.contains(r#"<body data-theme="hills">"#));
+    }
+
+    #[tokio::test]
+    async fn asking_for_the_code_needs_a_running_tv() {
+        let iris = Iris::new();
+        let code = iris.state.pairing.code(Instant::now());
+        iris.state
+            .pairing
+            .pair(&code, "Phone", Instant::now())
+            .unwrap();
+        let headers = [(header::HOST, "localhost:7777")];
+        let body = r#"{"command":"show_pairing"}"#.to_owned();
+        let response = iris.post(MAC, "/api/command", &headers, body).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = text(iris.get(MAC, "localhost:7777", "/tv/pairing").await).await;
+        assert_eq!(body, "null");
     }
 
     #[tokio::test]
     async fn other_devices_and_hosts_cannot_read_the_code() {
         let iris = Iris::new();
-        for path in ["/tv", "/tv/code"] {
+        for path in ["/tv", "/tv/pairing"] {
             for (from, host) in [
                 (PHONE, "192.168.1.10:7777"),
                 (PHONE, "localhost:7777"),
@@ -514,7 +559,7 @@ mod tests {
     #[tokio::test]
     async fn unpaired_phones_cannot_use_any_button() {
         let iris = Iris::new();
-        for name in BUTTONS {
+        for name in BUTTONS.into_iter().chain(["show_pairing"]) {
             let headers = [(header::HOST, "192.168.1.10:7777")];
             let body = format!(r#"{{"command":"{name}"}}"#);
             let response = iris.post(PHONE, "/api/command", &headers, body).await;

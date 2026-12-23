@@ -45,6 +45,8 @@ enum Command {
     Open { tile: String },
     #[command(about = "Play or pause the video on the TV")]
     PlayPause,
+    #[command(about = "Show the pairing code on the TV")]
+    Pair,
 }
 
 #[tokio::main]
@@ -59,6 +61,7 @@ async fn main() -> Result<()> {
         }
         Command::Open { tile } => send(&config, TvCommand::Open { tile }).await,
         Command::PlayPause => send(&config, TvCommand::PlayPause).await,
+        Command::Pair => send(&config, TvCommand::ShowPairing).await,
     }
 }
 
@@ -187,6 +190,7 @@ async fn send(config: &Config, command: TvCommand) -> Result<()> {
             Status::Volume(level) => format!("Volume {level}%"),
             Status::Muted => "Muted".to_owned(),
             Status::Done => "Done".to_owned(),
+            Status::PairingShown => "The pairing code is on the TV for 10 minutes.".to_owned(),
         }
     );
     Ok(())

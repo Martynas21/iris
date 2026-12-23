@@ -38,6 +38,7 @@
     line-height: 1.5;
   }
   #pairing { display: flex; align-items: end; gap: 2.5vw; }
+  #pairing[hidden] { display: none; }
   #qr svg { display: block; width: 13vw; height: 13vw; border-radius: 0.6vw; }
   #code { font-size: 4vw; font-weight: 600; line-height: 1; letter-spacing: 0.15em; font-variant-numeric: tabular-nums; }
 </style>
@@ -50,21 +51,33 @@
 {% endfor %}
 </nav>
 <footer>
-<div id="pairing">
-<div>{% if qr.is_some() %}Scan to pair, or enter code{% else %}Pairing code{% endif %}<div id="code">{{ code }}</div></div>
-{% if let Some(qr) = qr %}
-<div id="qr" role="img" aria-label="QR code for the phone remote">{{ qr|safe }}</div>
-{% endif %}
+<div id="pairing" hidden>
+<div><span id="prompt"></span><div id="code"></div></div>
+<div id="qr" role="img" aria-label="QR code for the phone remote"></div>
 </div>
 </footer>
 <script>
+  const pairing = document.querySelector("#pairing");
+  const label = document.querySelector("#prompt");
   const code = document.querySelector("#code");
-  setInterval(async () => {
+  const qr = document.querySelector("#qr");
+
+  async function updatePairing() {
     try {
-      const response = await fetch("/tv/code");
-      if (response.ok && await response.text() !== code.textContent) location.reload();
+      const response = await fetch("/tv/pairing");
+      if (!response.ok) return;
+      const visible = await response.json();
+      pairing.hidden = !visible;
+      if (!visible) return;
+      label.textContent = visible.qr ? "Scan to pair, or enter code" : "Pairing code";
+      code.textContent = visible.code;
+      qr.hidden = !visible.qr;
+      qr.innerHTML = visible.qr ?? "";
     } catch {}
-  }, 2000);
+  }
+
+  updatePairing();
+  setInterval(updatePairing, 2000);
 </script>
 </body>
 </html>

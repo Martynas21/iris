@@ -10,6 +10,7 @@ pub enum TvCommand {
     VolumeDown,
     Mute,
     Back,
+    ShowPairing,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -27,4 +28,5 @@ pub enum Status {
     Volume(u8),
     Muted,
     Done,
+    PairingShown,
 }

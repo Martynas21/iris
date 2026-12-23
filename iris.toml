@@ -1,0 +1,6 @@
+server_port = 7777
+debug_port = 9333
+
+[[tiles]]
+name = "Netflix"
+url = "https://www.netflix.com/browse"

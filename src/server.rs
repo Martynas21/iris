@@ -1,0 +1,481 @@
+use std::{
+    net::{IpAddr, Ipv4Addr, UdpSocket},
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
+
+use askama::Template;
+use axum::{
+    Json, Router,
+    extract::{ConnectInfo, State, connect_info::Connected},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    serve::IncomingStream,
+};
+use qrcode::{QrCode, render::svg};
+use serde::Deserialize;
+use tokio::net::TcpListener;
+
+use crate::{
+    browser::Session,
+    config::{Config, Tile},
+    pairing::{PairError, Pairing},
+    protocol::{Outcome, TvCommand},
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<Config>,
+    pub session: Arc<OnceLock<Session>>,
+    pub pairing: Arc<Pairing>,
+    pub host_name: Option<String>,
+}
+
+impl AppState {
+    pub fn remote_urls(&self) -> Vec<String> {
+        let address = network_address().map(|ip| ip.to_string());
+        self.host_name
+            .iter()
+            .chain(&address)
+            .map(|host| format!("http://{host}:{}/rc", self.config.server_port))
+            .collect()
+    }
+}
+
+fn network_address() -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+#[derive(Clone, Copy)]
+pub struct Connection {
+    peer: IpAddr,
+    local: Option<IpAddr>,
+}
+
+impl Connected<IncomingStream<'_, TcpListener>> for Connection {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self {
+            peer: stream.remote_addr().ip(),
+            local: stream.io().local_addr().ok().map(|address| address.ip()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+    name: String,
+}
+
+#[derive(Template)]
+#[template(path = "tv.html")]
+struct TvPage<'a> {
+    tiles: &'a [Tile],
+    code: String,
+    qr: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "pair.html")]
+struct PairPage;
+
+#[derive(Template)]
+#[template(path = "rc.html")]
+struct RcPage<'a> {
+    tiles: &'a [Tile],
+}
+
+const TOKEN_COOKIE: &str = "iris_token";
+
+type Rejection = (StatusCode, &'static str);
+
+const NOT_ALLOWED: Rejection = (StatusCode::FORBIDDEN, "request not allowed");
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/tv", get(tv))
+        .route("/tv/code", get(tv_code))
+        .route("/rc", get(rc))
+        .route("/api/pair", post(pair))
+        .route("/api/command", post(command))
+        .with_state(state)
+}
+
+async fn tv(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_this_computer(&state, connection, &headers) {
+        return NOT_ALLOWED.into_response();
+    }
+    let code = state.pairing.code(Instant::now());
+    let qr = state
+        .remote_urls()
+        .last()
+        .and_then(|url| qr_svg(url, &code));
+    render(&TvPage {
+        tiles: &state.config.tiles,
+        code,
+        qr,
+    })
+}
+
+fn qr_svg(url: &str, code: &str) -> Option<String> {
+    let qr = QrCode::new(format!("{url}#{code}")).ok()?;
+    Some(qr.render::<svg::Color>().build())
+}
+
+async fn tv_code(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
+    headers: HeaderMap,
+) -> Result<String, Rejection> {
+    if !is_this_computer(&state, connection, &headers) {
+        return Err(NOT_ALLOWED);
+    }
+    Ok(state.pairing.code(Instant::now()))
+}
+
+async fn rc(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_known_address(&state, connection, &headers) {
+        return NOT_ALLOWED.into_response();
+    }
+    if !may_control(&state, connection, &headers) {
+        return render(&PairPage);
+    }
+    render(&RcPage {
+        tiles: &state.config.tiles,
+    })
+}
+
+async fn pair(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
+    headers: HeaderMap,
+    Json(request): Json<PairRequest>,
+) -> Response {
+    if !is_known_address(&state, connection, &headers) {
+        return NOT_ALLOWED.into_response();
+    }
+    let name = request.name.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        let message = "Enter a name of up to 40 characters.";
+        return (StatusCode::BAD_REQUEST, message).into_response();
+    }
+    match state
+        .pairing
+        .pair(request.code.trim(), name, Instant::now())
+    {
+        Ok(token) => {
+            let cookie =
+                format!("{TOKEN_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000");
+            (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+        }
+        Err(PairError::WrongCode) => (
+            StatusCode::FORBIDDEN,
+            "That code is wrong or has expired. Check the TV for the current one.",
+        )
+            .into_response(),
+        Err(PairError::Locked) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many wrong codes. Wait a minute, then enter the new code on the TV.",
+        )
+            .into_response(),
+        Err(PairError::Storage(error)) => {
+            eprintln!("could not pair {name:?}: {error:#}");
+            let message = "Iris couldn't save this phone. See the terminal for details.";
+            (StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
+        }
+    }
+}
+
+fn render(page: &impl Template) -> Response {
+    match page.render() {
+        Ok(html) => Html(html).into_response(),
+        Err(error) => {
+            eprintln!("could not render page: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn command(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
+    headers: HeaderMap,
+    Json(command): Json<TvCommand>,
+) -> Result<Json<Outcome>, (StatusCode, String)> {
+    if !is_known_address(&state, connection, &headers) {
+        return Err((StatusCode::FORBIDDEN, "request not allowed".into()));
+    }
+    if !may_control(&state, connection, &headers) {
+        return Err((StatusCode::UNAUTHORIZED, "this phone isn't paired".into()));
+    }
+    let session = state.session.get().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the TV session is still starting".to_owned(),
+    ))?;
+    let result = match command {
+        TvCommand::Home => session.navigate(&state.config.tv_url()).await,
+        TvCommand::PlayPause => session.toggle_playback().await,
+        TvCommand::Open { tile } => {
+            let tile = state
+                .config
+                .tile(&tile)
+                .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no tile named {tile}")))?;
+            session.navigate(tile.url.as_str()).await
+        }
+    };
+    result
+        .map(Json)
+        .map_err(|error| (StatusCode::BAD_GATEWAY, format!("{error:#}")))
+}
+
+fn is_known_address(state: &AppState, connection: Connection, headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let port = state.config.server_port;
+    let local = connection.local.map(|ip| ip.to_string());
+    let known_host = is_this_computer(state, connection, headers)
+        || state
+            .host_name
+            .iter()
+            .chain(&local)
+            .any(|name| host == format!("{name}:{port}"));
+    let same_origin = headers
+        .get(header::ORIGIN)
+        .is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes());
+    known_host && same_origin
+}
+
+fn is_this_computer(state: &AppState, connection: Connection, headers: &HeaderMap) -> bool {
+    let port = state.config.server_port;
+    connection.peer.is_loopback()
+        && headers.get(header::HOST).is_some_and(|host| {
+            host == format!("localhost:{port}").as_str()
+                || host == format!("127.0.0.1:{port}").as_str()
+        })
+}
+
+fn may_control(state: &AppState, connection: Connection, headers: &HeaderMap) -> bool {
+    is_this_computer(state, connection, headers)
+        || token(headers).is_some_and(|token| state.pairing.is_paired(token))
+}
+
+fn token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|cookies| cookies.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find_map(|(name, value)| (name == TOKEN_COOKIE).then_some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    const HOME: &str = r#"{"command":"home"}"#;
+    const MAC: Connection = Connection {
+        peer: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        local: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+    };
+    const PHONE: Connection = Connection {
+        peer: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+        local: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))),
+    };
+
+    struct Iris {
+        state: AppState,
+        _folder: TempDir,
+    }
+
+    impl Iris {
+        fn new() -> Self {
+            let folder = TempDir::new().unwrap();
+            let config = toml::from_str(
+                r#"
+                server_port = 7777
+                debug_port = 9333
+                [[tiles]]
+                name = "<b>Films</b>"
+                url = "https://example.com/"
+                "#,
+            )
+            .unwrap();
+            let pairing = Pairing::load(folder.path().join("devices.toml")).unwrap();
+            Self {
+                state: AppState {
+                    config: Arc::new(config),
+                    session: Arc::default(),
+                    pairing: Arc::new(pairing),
+                    host_name: Some("my-mac.local".into()),
+                },
+                _folder: folder,
+            }
+        }
+
+        async fn send(&self, from: Connection, mut request: Request<Body>) -> Response {
+            request.extensions_mut().insert(ConnectInfo(from));
+            router(self.state.clone()).oneshot(request).await.unwrap()
+        }
+
+        async fn get(&self, from: Connection, host: &str, path: &str) -> Response {
+            let request = Request::get(path).header(header::HOST, host);
+            self.send(from, request.body(Body::empty()).unwrap()).await
+        }
+
+        async fn post(
+            &self,
+            from: Connection,
+            path: &str,
+            headers: &[(header::HeaderName, &str)],
+            body: String,
+        ) -> Response {
+            let mut request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+            for (name, value) in headers {
+                request = request.header(name, *value);
+            }
+            self.send(from, request.body(Body::from(body)).unwrap())
+                .await
+        }
+
+        async fn command(
+            &self,
+            from: Connection,
+            headers: &[(header::HeaderName, &str)],
+        ) -> StatusCode {
+            self.post(from, "/api/command", headers, HOME.into())
+                .await
+                .status()
+        }
+    }
+
+    async fn text(response: Response) -> String {
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn pages_show_tiles_with_escaped_names() {
+        let iris = Iris::new();
+        for path in ["/tv", "/rc"] {
+            let response = iris.get(MAC, "localhost:7777", path).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let html = text(response).await;
+            assert!(html.contains("Films"));
+            assert!(!html.contains("<b>Films"));
+        }
+    }
+
+    #[tokio::test]
+    async fn tv_shows_the_code_and_qr_without_addresses() {
+        let iris = Iris::new();
+        let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
+        assert!(!html.contains(":7777/rc"));
+        assert!(html.contains(&iris.state.pairing.code(Instant::now())));
+        assert!(html.contains("<svg"));
+    }
+
+    #[tokio::test]
+    async fn other_devices_and_hosts_cannot_read_the_code() {
+        let iris = Iris::new();
+        for path in ["/tv", "/tv/code"] {
+            for (from, host) in [
+                (PHONE, "192.168.1.10:7777"),
+                (PHONE, "localhost:7777"),
+                (MAC, "evil.example:7777"),
+            ] {
+                let status = iris.get(from, host, path).await.status();
+                assert_eq!(status, StatusCode::FORBIDDEN);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_cross_origin_and_unknown_hosts() {
+        let iris = Iris::new();
+        for (from, host, origin) in [
+            (MAC, "localhost:7777", "https://evil.example"),
+            (MAC, "localhost:7777", "null"),
+            (MAC, "localhost:7777", "http://localhost:8000"),
+            (MAC, "evil.example:7777", "http://evil.example:7777"),
+            (PHONE, "192.168.1.10:7777", "https://evil.example"),
+            (PHONE, "evil.example:7777", "http://evil.example:7777"),
+            (PHONE, "localhost:7777", "http://localhost:7777"),
+        ] {
+            let headers = [(header::HOST, host), (header::ORIGIN, origin)];
+            assert_eq!(iris.command(from, &headers).await, StatusCode::FORBIDDEN);
+        }
+        let headers = [(header::HOST, "evil.example:7777")];
+        assert_eq!(iris.command(MAC, &headers).await, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn this_computer_needs_no_pairing() {
+        let iris = Iris::new();
+        for headers in [
+            vec![
+                (header::HOST, "localhost:7777"),
+                (header::ORIGIN, "http://localhost:7777"),
+            ],
+            vec![(header::HOST, "127.0.0.1:7777")],
+        ] {
+            assert_eq!(
+                iris.command(MAC, &headers).await,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_phone_can_send_commands_only_after_pairing() {
+        let iris = Iris::new();
+        for host in ["my-mac.local:7777", "192.168.1.10:7777"] {
+            let html = text(iris.get(PHONE, host, "/rc").await).await;
+            assert!(html.contains("Pair") && !html.contains("Films"));
+
+            let origin = format!("http://{host}");
+            let headers = [(header::HOST, host), (header::ORIGIN, origin.as_str())];
+            assert_eq!(
+                iris.command(PHONE, &headers).await,
+                StatusCode::UNAUTHORIZED
+            );
+
+            let code = iris.state.pairing.code(Instant::now());
+            let body = format!(r#"{{"code":"{code}","name":"Phone"}}"#);
+            let response = iris.post(PHONE, "/api/pair", &headers, body).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+            assert!(cookie.contains("HttpOnly"));
+            let cookie = cookie.split(';').next().unwrap();
+
+            let headers = [
+                (header::HOST, host),
+                (header::ORIGIN, origin.as_str()),
+                (header::COOKIE, cookie),
+            ];
+            assert_eq!(
+                iris.command(PHONE, &headers).await,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+    }
+}

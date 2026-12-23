@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pair with Iris</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0 auto;
+    max-width: 26rem;
+    min-height: 100dvh;
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    background: #101217;
+    color: #f3f1ec;
+    font-family: system-ui, sans-serif;
+  }
+  h1 { margin: 0; font-size: 1.25rem; }
+  button {
+    width: 100%;
+    min-height: 4rem;
+    border: 0;
+    border-radius: 0.75rem;
+    background: #252a35;
+    color: inherit;
+    font: inherit;
+    font-size: 1.125rem;
+    font-weight: 600;
+    touch-action: manipulation;
+  }
+  button:active { background: #394152; }
+  button:focus-visible { outline: 3px solid #f3f1ec; outline-offset: 3px; }
+  form { display: grid; gap: 1rem; }
+  label { display: grid; gap: 0.5rem; }
+  input {
+    width: 100%;
+    min-height: 3.5rem;
+    padding: 0 1rem;
+    border: 1px solid #8a92a3;
+    border-radius: 0.75rem;
+    background: #101217;
+    color: inherit;
+    font: inherit;
+    font-size: 1.125rem;
+  }
+  input:focus-visible { outline: 3px solid #f3f1ec; outline-offset: 3px; }
+  #code { font-size: 1.75rem; letter-spacing: 0.3em; }
+  p { min-height: 1.5em; margin: 0; }
+</style>
+</head>
+<body>
+<h1>Pair this phone</h1>
+<form>
+<label>Code shown on the TV
+<input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" title="6 digits" required>
+</label>
+<label>Name for this phone
+<input id="name" maxlength="40" required>
+</label>
+<button>Pair</button>
+</form>
+<p id="status" role="status"></p>
+<script>
+  const code = document.querySelector("#code");
+  const name = document.querySelector("#name");
+  const status = document.querySelector("#status");
+  code.value = location.hash.slice(1);
+  history.replaceState(null, "", location.pathname);
+  name.value = navigator.userAgent.match(/iPhone|iPad|Android/)?.[0] ?? "";
+  document.querySelector("form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    status.textContent = "Pairing…";
+    try {
+      const response = await fetch("/api/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: code.value, name: name.value }),
+      });
+      if (response.ok) return location.reload();
+      status.textContent = await response.text();
+    } catch {
+      status.textContent = "Can't reach Iris";
+    }
+  });
+</script>
+</body>
+</html>

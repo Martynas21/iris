@@ -51,7 +51,7 @@
   }
 </style>
 </head>
-<body data-theme="{{ theme }}">
+<body data-theme="{{ theme }}"{% if let Some(locale) = locale %} data-locale="{{ locale }}"{% endif %}>
 <canvas aria-hidden="true"></canvas>
 <div class="clock"></div>
 <div class="date"></div>

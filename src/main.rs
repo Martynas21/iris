@@ -140,6 +140,7 @@ async fn run(config: Config, browser: &str) -> Result<()> {
         session: Arc::new(OnceLock::new()),
         pairing: Arc::new(pairing),
         host_name: platform::local_host_name().await,
+        locale: platform::locale().await,
     };
     let app = server::router(state.clone()).into_make_service_with_connect_info::<Connection>();
     let open_tv = async {

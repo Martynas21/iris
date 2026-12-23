@@ -30,6 +30,7 @@ pub struct AppState {
     pub session: Arc<OnceLock<Session>>,
     pub pairing: Arc<Pairing>,
     pub host_name: Option<String>,
+    pub locale: Option<String>,
 }
 
 impl AppState {
@@ -75,6 +76,7 @@ struct PairRequest {
 struct TvPage<'a> {
     tiles: &'a [Tile],
     theme: &'static str,
+    locale: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -136,6 +138,7 @@ async fn tv(
     render(&TvPage {
         tiles: &state.config.tiles,
         theme: state.config.theme.name(),
+        locale: state.locale.as_deref(),
     })
 }
 
@@ -379,6 +382,7 @@ mod tests {
                     session: Arc::default(),
                     pairing: Arc::new(pairing),
                     host_name: Some("my-mac.local".into()),
+                    locale: None,
                 },
                 _folder: folder,
             }
@@ -468,6 +472,16 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             assert_eq!(response.headers()[header::CONTENT_TYPE], "text/javascript");
         }
+    }
+
+    #[tokio::test]
+    async fn tv_page_has_the_locale_only_when_it_is_known() {
+        let mut iris = Iris::new();
+        let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
+        assert!(!html.contains("data-locale"));
+        iris.state.locale = Some("en-GB".into());
+        let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
+        assert!(html.contains(r#"data-locale="en-GB""#));
     }
 
     #[tokio::test]

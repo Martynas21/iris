@@ -16,8 +16,17 @@ const [canvas, clock, date, pair, prompt, code, qr] = [
 ].map((selector) => document.querySelector(selector));
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
-const dateFormat = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
+// The computer's regional format, or the browser's own if that's missing or not accepted.
+function regionalFormat(options) {
+  try {
+    return new Intl.DateTimeFormat(body.dataset.locale, options);
+  } catch {
+    return new Intl.DateTimeFormat(undefined, options);
+  }
+}
+
+const timeFormat = regionalFormat({ timeStyle: "short" });
+const dateFormat = regionalFormat({ weekday: "long", day: "numeric", month: "long" });
 
 // The regional format without AM or PM: the sky shows which half of the day it is.
 function clockText(now) {

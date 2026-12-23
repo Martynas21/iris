@@ -40,9 +40,12 @@ const clock = (hour) => {
   return [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, "0")).join(":");
 };
 
-function fillTemplate(template, theme, names) {
+function fillTemplate(template, { theme, names, locale }) {
   const html = template
     .replaceAll("{{ theme }}", theme)
+    .replace(/{% if let Some\(locale\) = locale %}(.*?){% endif %}/gs, (_, attribute) =>
+      locale ? attribute.replaceAll("{{ locale }}", locale) : "",
+    )
     .replace(/{% for tile in tiles %}(.*?){% endfor %}/gs, (_, row) =>
       names.map((name) => row.replaceAll("{{ tile.name }}", name)).join(""),
     );
@@ -59,7 +62,8 @@ async function startServer() {
     const send = (type, body) => response.writeHead(200, { "content-type": type }).end(body);
     try {
       if (pathname === "/tv") {
-        send("text/html; charset=utf-8", fillTemplate(template, searchParams.get("theme"), APPS[searchParams.get("apps")]));
+        const [theme, apps, locale] = ["theme", "apps", "locale"].map((name) => searchParams.get(name));
+        send("text/html; charset=utf-8", fillTemplate(template, { theme, names: APPS[apps], locale }));
       } else if (pathname === "/tv/pairing") {
         // Only the pairing check's own page sees the code go away.
         const own = request.headers.referer?.includes("pairing=changes");
@@ -333,11 +337,21 @@ function checks(address, pairing) {
     if (!(await tab.run(() => globalThis.sameLoad))) fail("pairing", "the page reloaded");
   });
 
-  add("12-hour clock", async (tab) => {
-    await tab.load(page("hills", "two"), { label: "12-hour clock", hour: 15, locale: "en-US" });
-    const text = await tab.run(() => document.querySelector(".clock").textContent);
-    if (text !== "3:00") fail("12-hour clock", `shows ${JSON.stringify(text)} rather than "3:00"`);
-  });
+  // The browser's own locale differs each time, to show which of the two is used.
+  for (const [locale, browserLocale, expected] of [
+    ["en-GB", "en-US", "15:00, Wednesday 30 September"],
+    ["en-US", "en-GB", "3:00, Wednesday, September 30"],
+    ["en-US-u-hc-h23", "en-GB", "15:00, Wednesday, September 30"],
+    ["not_a_locale", "en-US", "3:00, Wednesday, September 30"],
+    ["", "en-US", "3:00, Wednesday, September 30"],
+  ]) {
+    const name = `format for ${locale || "no locale"}`;
+    add(name, async (tab) => {
+      await tab.load(page("hills", "two", `&locale=${locale}`), { label: name, hour: 15, locale: browserLocale });
+      const shown = await tab.run(() => [".clock", ".date"].map((box) => document.querySelector(box).textContent).join(", "));
+      if (shown !== expected) fail(name, `shows "${shown}" rather than "${expected}"`);
+    });
+  }
 
   add("changing sides", async (tab) => {
     const label = "changing sides";

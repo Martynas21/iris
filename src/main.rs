@@ -151,7 +151,7 @@ async fn run(config: Config, browser: &str) -> Result<()> {
             .map_err(|_| anyhow!("the TV session was already open"))?;
         println!("Ready. On your phone, on the same Wi-Fi, open:");
         println!("  {}", state.remote_urls().join("\n  or "));
-        println!("Then enter the code shown on the TV page.");
+        println!("Then enter the code shown on the TV. If there isn't one, run iris pair.");
         println!("On this computer, open http://localhost:{port}/rc (no code needed).");
         println!("Press Ctrl-C to stop Iris and close the TV session.");
         pending::<Result<()>>().await

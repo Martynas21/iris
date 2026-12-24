@@ -74,8 +74,8 @@ const PAGE: &str = concat!(
 );
 
 const VOLUME_STEP: u8 = 10;
-// The home page's closing animation takes 900 ms.
-const CLOSE_TIMEOUT: Duration = Duration::from_millis(1500);
+// How long the home page's scripts get. Its closing animation takes 900 ms.
+const HOME_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy)]
 pub enum VolumeChange {
@@ -132,15 +132,39 @@ impl Session {
     // Like `navigate`, but the home page first plays its closing animation.
     pub async fn open(&self, url: &str) -> Result<Outcome> {
         let navigation = self.start_navigation();
-        let close = format!("location.href === {} && closeIris()", json!(self.tv_url));
         // The app opens even if the animation fails.
-        let _ = timeout(CLOSE_TIMEOUT, self.evaluate(&close)).await;
+        let _ = self.run_on_home("closeIris()").await;
         if self.navigations.load(Ordering::Relaxed) != navigation {
             return Ok(Outcome {
                 status: Status::Done,
             });
         }
         self.load(url).await
+    }
+
+    // Shows the home page. One that's already there isn't reloaded, so its picture carries on.
+    pub async fn home(&self) -> Result<Outcome> {
+        self.start_navigation();
+        if self.reopen_home().await {
+            return Ok(Outcome {
+                status: Status::Opened,
+            });
+        }
+        self.load(&self.tv_url).await
+    }
+
+    // False if the tab isn't on the home page, or the page's scripts can't reopen it.
+    async fn reopen_home(&self) -> bool {
+        let reopened = self.run_on_home("(reopenIris(), true)").await;
+        matches!(reopened, Ok(Value::Bool(true)))
+    }
+
+    // Runs the script only if the tab is on the home page, and returns false if it isn't.
+    async fn run_on_home(&self, script: &str) -> Result<Value> {
+        let script = format!("location.href === {} && {script}", json!(self.tv_url));
+        timeout(HOME_SCRIPT_TIMEOUT, self.evaluate(&script))
+            .await
+            .context("the home page took too long")?
     }
 
     fn start_navigation(&self) -> u64 {
@@ -155,11 +179,6 @@ impl Session {
         Ok(Outcome {
             status: Status::Opened,
         })
-    }
-
-    pub async fn is_home(&self) -> Result<bool> {
-        let location = self.evaluate("location.href").await?;
-        Ok(location.as_str() == Some(self.tv_url.as_str()))
     }
 
     pub async fn toggle_playback(&self) -> Result<Outcome> {
@@ -217,6 +236,9 @@ impl Session {
         if let Some(entry) = previous_entry(&history, &self.tv_url) {
             let params = json!({ "entryId": entry });
             self.call("Page.navigateToHistoryEntry", params).await?;
+        } else {
+            // An app may have been about to open, leaving the home page closing.
+            self.reopen_home().await;
         }
         Ok(Outcome {
             status: Status::Done,

@@ -271,7 +271,7 @@ async fn command(
 ) -> Result<Json<Outcome>, (StatusCode, String)> {
     let session = controlled_session(&state, connection, &headers)?;
     let result = match command {
-        TvCommand::Home => session.navigate(&state.config.tv_url()).await,
+        TvCommand::Home => session.home().await,
         TvCommand::PlayPause => session.toggle_playback().await,
         TvCommand::VolumeUp => session.change_volume(VolumeChange::Up).await,
         TvCommand::VolumeDown => session.change_volume(VolumeChange::Down).await,
@@ -296,9 +296,7 @@ async fn command(
 
 async fn show_pairing(state: &AppState, session: &Session) -> anyhow::Result<Outcome> {
     state.pairing.show(Instant::now());
-    if !matches!(session.is_home().await, Ok(true)) {
-        session.navigate(&state.config.tv_url()).await?;
-    }
+    session.home().await?;
     Ok(Outcome {
         status: Status::PairingShown,
     })

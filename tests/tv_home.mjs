@@ -489,6 +489,59 @@ function checks(address, pairing) {
     if (!(await tab.waitFor(sceneIsBack, 3000, String(textIsSettled)))) fail(label, "the scene isn't back after 6 seconds");
   });
 
+  add("reopening while closing", async (tab) => {
+    const label = "reopening while closing";
+    await loadClosing(tab, label);
+    await tab.run(() => {
+      globalThis.sameLoad = true;
+      globalThis.cutShortDone = false;
+      window.closeIris().then(() => { globalThis.cutShortDone = true; });
+    });
+    await sleep(450);
+    await tab.run(() => window.reopenIris());
+    if (!(await tab.waitFor(sceneIsBack, 700, String(textIsSettled)))) fail(label, "the scene and its text don't come back");
+    if (!(await tab.waitFor(() => globalThis.cutShortDone, 1000))) fail(label, "the closing that was cut short never finishes");
+    if (await tab.run(isBlack)) fail(label, "the screen goes black again");
+    if (!(await tab.run(() => globalThis.sameLoad))) fail(label, "the page reloaded");
+  });
+
+  add("reopening an open page", async (tab) => {
+    const label = "reopening an open page";
+    // Without motion, any change to the picture comes from reopening.
+    await loadClosing(tab, label, "hills", { reducedMotion: true });
+    const changed = await tab.run(async () => {
+      const canvas = document.querySelector("canvas");
+      const before = readPixels(canvas);
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
+      // A later time, which drawing again would show.
+      globalThis.testTime += 3_600_000;
+      window.reopenIris();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return observer.takeRecords().length > 0 || readPixels(canvas).some((value, i) => value !== before[i]);
+    });
+    if (changed) fail(label, "the page changes");
+  });
+
+  add("closing again after reopening", async (tab) => {
+    const label = "closing again after reopening";
+    await loadClosing(tab, label);
+    const took = await tab.run(async () => {
+      globalThis.firstClose = performance.now();
+      window.closeIris();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      window.reopenIris();
+      const start = performance.now();
+      await window.closeIris();
+      return performance.now() - start;
+    });
+    if (took < 800 || took > 1500) fail(label, `the second closing takes ${Math.round(took)}ms`);
+    if (!(await tab.run(isBlack))) fail(label, "the screen isn't black once closed");
+    // After the first closing would have reopened by itself, and before the second one does.
+    await tab.run(() => new Promise((resolve) => setTimeout(resolve, globalThis.firstClose + 6150 - performance.now())));
+    if (!(await tab.run(isBlack))) fail(label, "the first closing's timer reopens the second");
+  });
+
   add("closing with reduced motion", async (tab) => {
     const label = "closing with reduced motion";
     await loadClosing(tab, label, "hills", { reducedMotion: true });

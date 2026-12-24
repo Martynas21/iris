@@ -92,12 +92,16 @@ function drawEachMinute() {
   setTimeout(drawEachMinute, MINUTE_MS - (Date.now() % MINUTE_MS));
 }
 
+// Opens a closing or closed screen at once. Iris calls this to return to a home page that's still shown.
 function reopen() {
+  if (!closing) return;
   clearTimeout(closing.reopening);
   closing = undefined;
   body.classList.remove("closing");
   draw(performance.now());
 }
+
+window.reopenIris = reopen;
 
 // Iris calls this before it opens an app. It resolves once the screen is black.
 window.closeIris = () => {
@@ -120,7 +124,7 @@ window.closeIris = () => {
 
 // Back can restore the page just as it was left, which is black.
 addEventListener("pageshow", ({ persisted }) => {
-  if (persisted && closing) reopen();
+  if (persisted) reopen();
 });
 
 let shownCode;

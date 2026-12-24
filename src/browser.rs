@@ -19,7 +19,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use crate::{
     config::Config,
     platform,
-    protocol::{Outcome, Status},
+    protocol::{Outcome, Page, Status},
 };
 
 const TOGGLE_PLAYBACK: &str = r#"
@@ -62,6 +62,16 @@ const WRITE_AUDIO: &str = r##"
   video.muted = muted;
 }
 "##;
+
+const PAGE: &str = concat!(
+    "(action, id) => (",
+    include_str!("page.js"),
+    ")(action, id, [",
+    include_str!("sites/youtube.js"),
+    ",",
+    include_str!("sites/netflix.js"),
+    "])"
+);
 
 const VOLUME_STEP: u8 = 10;
 // The home page's closing animation takes 900 ms.
@@ -179,6 +189,28 @@ impl Session {
         Ok(Outcome { status })
     }
 
+    pub async fn read_page(&self) -> Result<Page> {
+        let page = self.evaluate(&page_script("read", "")).await?;
+        let mut page: Page = serde_json::from_value(page).context("unexpected page contents")?;
+        page.home = page.url == self.tv_url;
+        Ok(page)
+    }
+
+    pub async fn search(&self, text: &str) -> Result<Outcome> {
+        let url = self.evaluate(&page_script("search", text)).await?;
+        let url = url.as_str().context("this app has no search")?;
+        self.navigate(url).await
+    }
+
+    pub async fn select_card(&self, id: &str) -> Result<Outcome> {
+        // Selecting can start a video, which needs a user's click to play with sound.
+        card_outcome(self.evaluate_as_user(&page_script("select", id)).await?)
+    }
+
+    pub async fn scroll_to_card(&self, id: &str) -> Result<Outcome> {
+        card_outcome(self.evaluate(&page_script("scroll", id)).await?)
+    }
+
     pub async fn back(&self) -> Result<Outcome> {
         self.start_navigation();
         let history = self.call("Page.getNavigationHistory", json!({})).await?;
@@ -236,6 +268,15 @@ impl Session {
     }
 }
 
+fn card_outcome(status: Value) -> Result<Outcome> {
+    let status = serde_json::from_value(status).context("unexpected card result")?;
+    Ok(Outcome { status })
+}
+
+fn page_script(action: &str, text: &str) -> String {
+    format!("({PAGE})({}, {})", json!(action), json!(text))
+}
+
 fn previous_entry(history: &Value, tv_url: &str) -> Option<i64> {
     let current = usize::try_from(history["currentIndex"].as_u64()?).ok()?;
     let entries = history["entries"].as_array()?;
@@ -263,6 +304,7 @@ pub async fn open_session(config: &Config, browser: &str) -> Result<Session> {
         "--no-first-run".to_owned(),
         "--no-default-browser-check".to_owned(),
         "--no-startup-window".to_owned(),
+        "--disable-backgrounding-occluded-windows".to_owned(),
     ];
     platform::launch_in_background(browser, &profiles.join(name), &args).await?;
 
@@ -371,6 +413,22 @@ async fn call(url: &str, method: &str, params: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_reaches_the_page_only_as_text() {
+        for text in [
+            r#"x"); document.title = "changed"; (""#,
+            r#"back\slash 'quotes' `${1}`"#,
+            "two\nlines\u{2028}ąž 🎬",
+        ] {
+            let script = page_script("search", text);
+            let argument = script
+                .strip_prefix(&format!("({PAGE})(\"search\", "))
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap();
+            assert_eq!(serde_json::from_str::<String>(argument).unwrap(), text);
+        }
+    }
 
     #[test]
     fn volume_stays_between_0_and_100() {

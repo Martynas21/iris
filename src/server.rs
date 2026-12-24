@@ -21,7 +21,7 @@ use crate::{
     browser::{Session, VolumeChange},
     config::{Config, Tile},
     pairing::{PairError, Pairing},
-    protocol::{Outcome, Status, TvCommand},
+    protocol::{Outcome, Page, Status, TvCommand},
 };
 
 #[derive(Clone)]
@@ -119,6 +119,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/rc", get(rc))
         .route("/api/pair", post(pair))
+        .route("/api/page", get(page))
         .route("/api/command", post(command))
         .with_state(state)
 }
@@ -232,22 +233,43 @@ fn render(page: &impl Template) -> Response {
     }
 }
 
+async fn page(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<Connection>,
+    headers: HeaderMap,
+) -> Result<Json<Page>, (StatusCode, String)> {
+    let session = controlled_session(&state, connection, &headers)?;
+    session
+        .read_page()
+        .await
+        .map(Json)
+        .map_err(|error| (StatusCode::BAD_GATEWAY, format!("{error:#}")))
+}
+
+fn controlled_session<'a>(
+    state: &'a AppState,
+    connection: Connection,
+    headers: &HeaderMap,
+) -> Result<&'a Session, (StatusCode, String)> {
+    if !is_known_address(state, connection, headers) {
+        return Err((StatusCode::FORBIDDEN, "request not allowed".into()));
+    }
+    if !may_control(state, connection, headers) {
+        return Err((StatusCode::UNAUTHORIZED, "this phone isn't paired".into()));
+    }
+    state.session.get().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the TV session is still starting".to_owned(),
+    ))
+}
+
 async fn command(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<Connection>,
     headers: HeaderMap,
     Json(command): Json<TvCommand>,
 ) -> Result<Json<Outcome>, (StatusCode, String)> {
-    if !is_known_address(&state, connection, &headers) {
-        return Err((StatusCode::FORBIDDEN, "request not allowed".into()));
-    }
-    if !may_control(&state, connection, &headers) {
-        return Err((StatusCode::UNAUTHORIZED, "this phone isn't paired".into()));
-    }
-    let session = state.session.get().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the TV session is still starting".to_owned(),
-    ))?;
+    let session = controlled_session(&state, connection, &headers)?;
     let result = match command {
         TvCommand::Home => session.navigate(&state.config.tv_url()).await,
         TvCommand::PlayPause => session.toggle_playback().await,
@@ -256,6 +278,9 @@ async fn command(
         TvCommand::Mute => session.change_volume(VolumeChange::ToggleMute).await,
         TvCommand::Back => session.back().await,
         TvCommand::ShowPairing => show_pairing(&state, session).await,
+        TvCommand::Search { query } => session.search(&query).await,
+        TvCommand::Select { card } => session.select_card(&card).await,
+        TvCommand::ScrollTo { card } => session.scroll_to_card(&card).await,
         TvCommand::Open { tile } => {
             let tile = state
                 .config
@@ -610,6 +635,35 @@ mod tests {
             let body = format!(r#"{{"command":"{name}"}}"#);
             let response = iris.post(PHONE, "/api/command", &headers, body).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_paired_phones_can_browse_and_search() {
+        let iris = Iris::new();
+        let host = "192.168.1.10:7777";
+        let page = iris.get(PHONE, host, "/api/page").await;
+        assert_eq!(page.status(), StatusCode::UNAUTHORIZED);
+        let page = iris.get(MAC, "evil.example:7777", "/api/page").await;
+        assert_eq!(page.status(), StatusCode::FORBIDDEN);
+        for body in [
+            r#"{"command":"search","query":"films"}"#,
+            r#"{"command":"select","card":"title:1"}"#,
+            r#"{"command":"scroll_to","card":"title:1"}"#,
+        ] {
+            let unpaired = [(header::HOST, host)];
+            let response = iris
+                .post(PHONE, "/api/command", &unpaired, body.into())
+                .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{body}");
+            let cross_origin = [
+                (header::HOST, "localhost:7777"),
+                (header::ORIGIN, "https://evil.example"),
+            ];
+            let response = iris
+                .post(MAC, "/api/command", &cross_origin, body.into())
+                .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{body}");
         }
     }
 }

@@ -8,78 +8,229 @@
   * { box-sizing: border-box; }
   body {
     margin: 0 auto;
-    max-width: 26rem;
+    max-width: 40rem;
     min-height: 100dvh;
-    padding: 1.5rem;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
     background: #101217;
     color: #f3f1ec;
     font-family: system-ui, sans-serif;
   }
-  h1 { margin: 0; font-size: 1.25rem; }
   button {
-    width: 100%;
-    min-height: 4rem;
     border: 0;
     border-radius: 0.75rem;
     background: #252a35;
     color: inherit;
     font: inherit;
-    font-size: 1.125rem;
     font-weight: 600;
     touch-action: manipulation;
   }
   button:active { background: #394152; }
   button:focus-visible { outline: 3px solid #f3f1ec; outline-offset: 3px; }
-  #tiles { display: grid; gap: 1rem; }
-  #controls { display: grid; gap: 1rem; margin-top: auto; }
-  .row { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 1rem; }
-  #play { min-height: 6rem; background: #f3f1ec; color: #101217; }
-  #status { min-height: 1.5em; margin: 0; overflow-wrap: anywhere; }
+  #tiles { display: grid; gap: 1rem; padding: 1rem; }
+  #tiles[hidden] { display: none; }
+  #tiles button { min-height: 6rem; font-size: 1.25rem; }
+  #search { padding: 1rem 1rem 0; }
+  #search[hidden] { display: none; }
+  #search input {
+    width: 100%;
+    min-height: 3.5rem;
+    padding: 0 1rem;
+    border: 1px solid #394152;
+    border-radius: 0.75rem;
+    background: #181c24;
+    color: inherit;
+    font: inherit;
+  }
+  #search input::placeholder { color: #a9afbd; }
+  #search input:focus-visible { outline: 3px solid #f3f1ec; outline-offset: 1px; }
+  #details { display: grid; gap: 0.75rem; padding: 1rem; }
+  #details[hidden] { display: none; }
+  #details > img { width: 100%; aspect-ratio: 16 / 9; border-radius: 0.75rem; object-fit: cover; background: #252a35; }
+  #details h1, #details p { margin: 0; overflow-wrap: anywhere; }
+  #details h1 { font-size: 1.375rem; }
+  #details p { line-height: 1.45; }
+  #details > button { min-height: 3.5rem; }
+  #details #start { min-height: 4.5rem; background: #f3f1ec; color: #101217; font-size: 1.25rem; }
+  .cards { flex: 1; display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: 1rem 0.75rem; padding: 1rem; }
+  .cards button { min-width: 0; padding: 0; background: none; font-size: 0.875rem; text-align: left; align-self: start; }
+  .cards button:active { opacity: 0.6; }
+  .cards img { display: block; width: 100%; aspect-ratio: 16 / 9; margin-bottom: 0.5rem; border-radius: 0.5rem; object-fit: cover; background: #252a35; }
+  .cards span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; line-height: 1.35; }
+  #controls {
+    position: sticky;
+    bottom: 0;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.5rem;
+    padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
+    background: #101217;
+    border-top: 1px solid #252a35;
+  }
+  #controls button { min-height: 3.5rem; }
+  #controls #play { background: #f3f1ec; color: #101217; }
+  #status { grid-column: 1 / -1; min-height: 1.5em; margin: 0; line-height: 1.5; text-align: center; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
-<h1>Iris</h1>
-<div id="tiles">
+<div id="tiles" hidden>
 {% for tile in tiles %}
 <button data-command="open" data-tile="{{ tile.name }}">{{ tile.name }}</button>
 {% endfor %}
 </div>
-<p id="status" role="status"></p>
+<form id="search" hidden>
+<input type="search" aria-label="Search" placeholder="Search" enterkeyhint="search" autocomplete="off">
+</form>
+<div id="details" hidden>
+<img alt="" referrerpolicy="no-referrer">
+<h1></h1>
+<button data-command="select" data-card="play" id="start"></button>
+<p></p>
+<button data-command="select" data-card="close">Close</button>
+</div>
+<div id="cards" class="cards"></div>
 <div id="controls">
-<div class="row">
+<p id="status" role="status"></p>
 <button data-command="back">Back</button>
 <button data-command="home">Home</button>
-</div>
-<div class="row">
+<button data-command="play_pause" id="play">Play/Pause</button>
 <button data-command="volume_down" aria-label="Volume down">Vol −</button>
 <button data-command="mute">Mute</button>
 <button data-command="volume_up" aria-label="Volume up">Vol +</button>
 </div>
-<button data-command="play_pause" id="play">Play/Pause</button>
-</div>
 <script>
   const status = document.querySelector("#status");
-  const labels = { opened: "Opened", playing: "Playing", paused: "Paused", no_video: "No video on this page", muted: "Muted", done: "" };
+  const labels = {
+    opened: "Opened",
+    playing: "Playing",
+    paused: "Paused",
+    no_video: "No video on this page",
+    no_card: "That card is no longer on the TV",
+    muted: "Muted",
+    done: "",
+  };
   const describe = (status) => labels[status] ?? `Volume ${status.volume}%`;
-  document.addEventListener("click", async (event) => {
-    const button = event.target.closest("button");
-    if (!button) return;
+  const send = (command) => fetch("/api/command", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(command),
+  });
+  async function run(command) {
     status.textContent = "Sending…";
     try {
-      const response = await fetch("/api/command", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(button.dataset),
-      });
+      const response = await send(command);
       if (response.status === 401) return location.reload();
       status.textContent = response.ok ? describe((await response.json()).status) : await response.text();
+      await refresh();
     } catch {
       status.textContent = "Iris isn't running";
     }
+  }
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button) run(button.dataset);
   });
+  const search = document.querySelector("#search");
+  const query = search.querySelector("input");
+  search.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!query.value.trim()) return;
+    query.blur();
+    run({ command: "search", query: query.value.trim() });
+  });
+
+  const tiles = document.querySelector("#tiles");
+  const details = document.querySelector("#details");
+  const places = new Map();
+  const list = document.querySelector("#cards");
+  const buttons = new Map();
+  let page = "";
+  let shown = "";
+  let scrolledByHand = false;
+  let sentCard = "";
+
+  function button(card) {
+    let button = buttons.get(card.id);
+    if (!button) {
+      button = document.createElement("button");
+      button.dataset.command = "select";
+      button.dataset.card = card.id;
+      const image = document.createElement("img");
+      image.alt = "";
+      image.loading = "lazy";
+      image.referrerPolicy = "no-referrer";
+      button.append(image, document.createElement("span"));
+      buttons.set(card.id, button);
+    }
+    const [image, title] = button.children;
+    if (image.src !== card.image) image.src = card.image;
+    title.textContent = card.title;
+    return button;
+  }
+
+  function showDetails(title) {
+    details.hidden = !title;
+    if (!title) return;
+    const image = details.querySelector("img");
+    image.hidden = !title.image;
+    if (image.src !== title.image) image.src = title.image;
+    details.querySelector("h1").textContent = title.title;
+    details.querySelector("p").textContent = title.synopsis;
+    const start = details.querySelector("#start");
+    start.hidden = !title.play;
+    start.textContent = title.play;
+  }
+
+  async function refresh() {
+    if (document.hidden) return;
+    const response = await fetch("/api/page");
+    if (response.status === 401) return location.reload();
+    if (!response.ok) {
+      tiles.hidden = false;
+      return;
+    }
+    const latest = await response.text();
+    if (latest === shown) return;
+    shown = latest;
+    const { home, url, searchable, cards, details } = JSON.parse(latest);
+    const moved = url !== page;
+    if (moved) {
+      places.set(page, scrollY);
+      if (home) places.clear();
+      page = url;
+      scrolledByHand = false;
+      sentCard = "";
+      buttons.clear();
+    }
+    tiles.hidden = !home;
+    search.hidden = !searchable || Boolean(details);
+    if (home) query.value = "";
+    showDetails(details);
+    list.replaceChildren(...(details?.episodes ?? cards).map(button));
+    if (moved) scrollTo(0, places.get(url) ?? 0);
+  }
+
+  async function follow() {
+    if (!details.hidden || !scrolledByHand || !list.children.length) return;
+    const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 50;
+    const middle = innerHeight / 2;
+    const card = atEnd
+      ? list.lastElementChild
+      : [...list.children].find((card) => card.getBoundingClientRect().bottom >= middle);
+    if (!card || card.dataset.card === sentCard) return;
+    sentCard = card.dataset.card;
+    await send({ command: "scroll_to", card: sentCard });
+  }
+
+  async function repeat(task, delay) {
+    try { await task(); } catch {}
+    setTimeout(repeat, delay, task, delay);
+  }
+  for (const name of ["touchmove", "wheel"]) {
+    addEventListener(name, () => { scrolledByHand = true; }, { passive: true });
+  }
+  repeat(refresh, 1000);
+  repeat(follow, 250);
 </script>
 </body>
 </html>

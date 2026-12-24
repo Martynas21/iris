@@ -14,6 +14,11 @@ pub enum TvCommand {
     Select { card: String },
     ScrollTo { card: String },
     Search { query: String },
+    Seek { seconds: f64 },
+    Skip { seconds: f64 },
+    Point { x: f64, y: f64 },
+    Tap,
+    Scroll { by: f64 },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -22,24 +27,68 @@ pub struct Page {
     pub home: bool,
     pub url: String,
     pub searchable: bool,
-    pub cards: Vec<Card>,
+    pub sections: Vec<Action>,
+    pub rows: Vec<Row>,
     pub details: Option<Details>,
+    pub player: Option<Player>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Action {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Row {
+    pub title: String,
+    pub strip: bool,
+    pub cards: Vec<Card>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Card {
     pub id: String,
     pub title: String,
+    pub detail: String,
     pub image: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Details {
-    #[serde(flatten)]
-    pub card: Card,
+    pub title: String,
+    pub image: String,
     pub synopsis: String,
-    pub play: Option<String>,
-    pub episodes: Vec<Card>,
+    pub actions: Vec<Action>,
+    pub menus: Vec<Menu>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Player {
+    pub title: String,
+    pub subtitle: String,
+    pub image: String,
+    pub position: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub seekable: bool,
+    pub level: u8,
+    pub muted: bool,
+    pub actions: Vec<Action>,
+    pub menus: Vec<Menu>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Menu {
+    pub title: String,
+    pub options: Vec<MenuOption>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MenuOption {
+    pub id: String,
+    pub title: String,
+    pub on: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

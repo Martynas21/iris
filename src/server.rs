@@ -261,7 +261,7 @@ async fn command(
                 .config
                 .tile(&tile)
                 .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no tile named {tile}")))?;
-            session.navigate(tile.url.as_str()).await
+            session.open(tile.url.as_str()).await
         }
     };
     result

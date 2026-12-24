@@ -72,6 +72,8 @@ async function startServer() {
         // Only the pairing check's own page sees the code go away.
         const own = request.headers.referer?.includes("pairing=changes");
         send("application/json", JSON.stringify(own ? pairing.current : PAIRING));
+      } else if (pathname === "/away") {
+        send("text/html", "<!doctype html><link rel=icon href=data:,><title>Away</title>");
       } else if (/^\/tv\/\w+\.js$/.test(pathname)) {
         send("text/javascript", await readFile(new URL(`static${pathname}`, root)));
       } else {
@@ -250,6 +252,11 @@ async function shareThatMoves() {
   return { changed: changed / (before.length / 4), identical: before.every((value, i) => value === after[i]) };
 }
 
+function isBlack() {
+  const data = readPixels(document.querySelector("canvas"));
+  return data.every((value, i) => i % 4 === 3 || value === 0);
+}
+
 async function openTab({ send, listeners }) {
   // A context of its own gives each tab its own process, so the locale can differ.
   const { browserContextId } = await send("Target.createBrowserContext");
@@ -297,7 +304,7 @@ async function openTab({ send, listeners }) {
       // A Wednesday in September makes the longest date.
       const start = new Date(2026, 8, 30, 0, Math.round(hour * 60)).getTime();
       if (dateScript) await command("Page.removeScriptToEvaluateOnNewDocument", { identifier: dateScript });
-      const source = `${readPixels}\n(${replaceDate})(${start})`;
+      const source = `${readPixels}\n${isBlack}\n(${replaceDate})(${start})`;
       dateScript = (await command("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
       await command("Emulation.setLocaleOverride", {});
       await command("Emulation.setLocaleOverride", { locale });
@@ -398,6 +405,78 @@ function checks(address, pairing) {
     await sleep(1100);
     const end = await state();
     if (end.side !== "left" || end.opacity !== 1) fail(label, "the text isn't back on the left after 13:00");
+  });
+
+  // Opening an app closes the iris.
+  const loadClosing = (tab, label, theme = "hills", extra = {}) =>
+    tab.load(page(theme, "two"), { label, hour: 10, ...extra });
+  const close = () => window.closeIris();
+  const sceneIsBack = (settled) => Boolean(eval(settled)()) && !eval("isBlack")();
+
+  for (const theme of THEMES) {
+    const name = `${theme} closing`;
+    add(name, async (tab) => {
+      await loadClosing(tab, name, theme);
+      const took = await tab.run(async () => {
+        const start = performance.now();
+        await window.closeIris();
+        return performance.now() - start;
+      });
+      if (took < 800 || took > 1500) fail(name, `closing takes ${Math.round(took)}ms`);
+      if (!(await tab.run(isBlack))) fail(name, "the screen isn't black once closed");
+      const visible = await tab.run(() =>
+        [...document.querySelectorAll(".clock, .date, .apps, .pair")].filter((box) => getComputedStyle(box).opacity !== "0").length);
+      if (visible) fail(name, "text is still shown once closed");
+    });
+  }
+
+  add("closing twice", async (tab) => {
+    await loadClosing(tab, "closing twice");
+    if (!(await tab.run(() => window.closeIris() === window.closeIris()))) {
+      fail("closing twice", "the second call starts again");
+    }
+  });
+
+  add("closing, then back", async (tab) => {
+    const label = "closing, then back";
+    await loadClosing(tab, label);
+    await tab.run(() => { globalThis.sameLoad = true; });
+    await tab.run(close);
+    await tab.run((url) => { location.href = url; }, `${address}/away`);
+    if (!(await tab.waitFor(() => document.title === "Away" && document.readyState === "complete", 4000))) {
+      fail(label, "the other page didn't load");
+    }
+    await tab.run(() => history.back());
+    // Sooner than the page would reopen by itself.
+    const isBack = await tab.waitFor(sceneIsBack, 3000, String(textIsSettled));
+    if (!isBack) fail(label, "the scene and its text don't come back");
+    if (!(await tab.run(() => globalThis.sameLoad))) fail(label, "the browser didn't restore the page, so this checks nothing");
+  });
+
+  add("closing, then staying", async (tab) => {
+    const label = "closing, then staying";
+    await loadClosing(tab, label);
+    await tab.run(close);
+    await sleep(3000);
+    if (!(await tab.run(isBlack))) fail(label, "the screen reopens too soon");
+    if (!(await tab.waitFor(sceneIsBack, 3000, String(textIsSettled)))) fail(label, "the scene isn't back after 6 seconds");
+  });
+
+  add("closing with reduced motion", async (tab) => {
+    const label = "closing with reduced motion";
+    await loadClosing(tab, label, "hills", { reducedMotion: true });
+    const { took, changed } = await tab.run(async () => {
+      const canvas = document.querySelector("canvas");
+      const before = readPixels(canvas);
+      const start = performance.now();
+      await window.closeIris();
+      const took = performance.now() - start;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const hidden = [...document.querySelectorAll(".clock, .date, .apps, .pair")].some((box) => getComputedStyle(box).opacity !== "1");
+      return { took, changed: hidden || readPixels(canvas).some((value, i) => value !== before[i]) };
+    });
+    if (took > 100) fail(label, `takes ${Math.round(took)}ms`);
+    if (changed) fail(label, "the screen changes");
   });
 
   for (const theme of THEMES) {

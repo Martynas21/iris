@@ -1,4 +1,8 @@
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
@@ -60,6 +64,8 @@ const WRITE_AUDIO: &str = r##"
 "##;
 
 const VOLUME_STEP: u8 = 10;
+// The home page's closing animation takes 900 ms.
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy)]
 pub enum VolumeChange {
@@ -103,10 +109,35 @@ pub struct Session {
     debug_port: u16,
     tv_url: String,
     target_id: Mutex<String>,
+    // How many times a page has been asked for, so that a waiting `open` can tell it's out of date.
+    navigations: AtomicU64,
 }
 
 impl Session {
     pub async fn navigate(&self, url: &str) -> Result<Outcome> {
+        self.start_navigation();
+        self.load(url).await
+    }
+
+    // Like `navigate`, but the home page first plays its closing animation.
+    pub async fn open(&self, url: &str) -> Result<Outcome> {
+        let navigation = self.start_navigation();
+        let close = format!("location.href === {} && closeIris()", json!(self.tv_url));
+        // The app opens even if the animation fails.
+        let _ = timeout(CLOSE_TIMEOUT, self.evaluate(&close)).await;
+        if self.navigations.load(Ordering::Relaxed) != navigation {
+            return Ok(Outcome {
+                status: Status::Done,
+            });
+        }
+        self.load(url).await
+    }
+
+    fn start_navigation(&self) -> u64 {
+        self.navigations.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    async fn load(&self, url: &str) -> Result<Outcome> {
         let result = self.call("Page.navigate", json!({ "url": url })).await?;
         if let Some(error) = result["errorText"].as_str() {
             bail!("could not open {url}: {error}");
@@ -147,6 +178,7 @@ impl Session {
     }
 
     pub async fn back(&self) -> Result<Outcome> {
+        self.start_navigation();
         let history = self.call("Page.getNavigationHistory", json!({})).await?;
         if let Some(entry) = previous_entry(&history, &self.tv_url) {
             let params = json!({ "entryId": entry });
@@ -247,6 +279,7 @@ pub async fn open_session(config: &Config, browser: &str) -> Result<Session> {
         debug_port: config.debug_port,
         tv_url,
         target_id: Mutex::new(target_id),
+        navigations: AtomicU64::new(0),
     })
 }
 

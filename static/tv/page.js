@@ -9,6 +9,9 @@ const MINUTE_MS = 60_000;
 // Matches the opacity transition in tv.html.
 const FADE_MS = 500;
 const PAIRING_MS = 2000;
+const CLOSE_MS = 900;
+// A closed screen opens again if the page is still shown this long after.
+const REOPEN_MS = 5000;
 
 const { body } = document;
 const [canvas, clock, date, pair, prompt, code, qr] = [
@@ -57,13 +60,23 @@ function moveText(hour) {
   }, FADE_MS);
 }
 
+// Set from the start of closing until the page opens again.
+let closing;
+
+// From 0 (open) to 1 (black), eased at both ends.
+function closingAmount() {
+  if (!closing) return 0;
+  const k = Math.min(1, Math.max(0, (performance.now() - closing.start) / CLOSE_MS));
+  return k * k * (3 - 2 * k);
+}
+
 function draw(elapsed) {
   const now = new Date();
   const hour = now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
   setText(clock, clockText(now));
   setText(date, dateFormat.format(now));
   moveText(hour);
-  drawScene(canvas, { theme: body.dataset.theme, hour, elapsed, closing: 0 });
+  drawScene(canvas, { theme: body.dataset.theme, hour, elapsed, closing: closingAmount() });
 }
 
 let lastFrame = -Infinity;
@@ -78,6 +91,37 @@ function drawEachMinute() {
   draw(0);
   setTimeout(drawEachMinute, MINUTE_MS - (Date.now() % MINUTE_MS));
 }
+
+function reopen() {
+  clearTimeout(closing.reopening);
+  closing = undefined;
+  body.classList.remove("closing");
+  draw(performance.now());
+}
+
+// Iris calls this before it opens an app. It resolves once the screen is black.
+window.closeIris = () => {
+  if (reducedMotion) return Promise.resolve();
+  if (closing) return closing.done;
+  body.classList.add("closing");
+  closing = {
+    start: performance.now(),
+    // A timer, because a covered window may stop drawing frames.
+    done: new Promise((resolve) => {
+      setTimeout(() => {
+        draw(performance.now());
+        resolve();
+      }, CLOSE_MS);
+    }),
+    reopening: setTimeout(reopen, CLOSE_MS + REOPEN_MS),
+  };
+  return closing.done;
+};
+
+// Back can restore the page just as it was left, which is black.
+addEventListener("pageshow", ({ persisted }) => {
+  if (persisted && closing) reopen();
+});
 
 let shownCode;
 async function updatePairing() {

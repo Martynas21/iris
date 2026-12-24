@@ -12,7 +12,7 @@
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
 
   .clock, .date, .apps, .pair { position: fixed; transition: opacity 0.5s; }
-  .swapping :is(.clock, .date, .apps, .pair) { opacity: 0; }
+  :is(.swapping, .closing) :is(.clock, .date, .apps, .pair) { opacity: 0; }
   body:not([data-side]) :is(.clock, .date, .apps, .pair) { visibility: hidden; }
 
   .clock { left: 5vw; top: 7vh; font-size: 24vh; line-height: 0.8; font-weight: 500; letter-spacing: -0.055em; white-space: nowrap; }

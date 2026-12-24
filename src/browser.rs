@@ -291,6 +291,9 @@ async fn create_tab(socket_url: &str, url: &str) -> Result<String> {
     let target_id = created["targetId"]
         .as_str()
         .context("the browser did not return a tab ID")?;
+    // Opera GX adds its own pinned tab to new windows and selects that instead.
+    let params = json!({ "targetId": target_id });
+    call(socket_url, "Target.activateTarget", params).await?;
     Ok(target_id.to_owned())
 }
 

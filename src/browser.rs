@@ -153,7 +153,8 @@ impl Session {
     }
 
     pub async fn toggle_playback(&self) -> Result<Outcome> {
-        let status = serde_json::from_value(self.evaluate(TOGGLE_PLAYBACK).await?)
+        // A page may only start playing on behalf of the user.
+        let status = serde_json::from_value(self.evaluate_as_user(TOGGLE_PLAYBACK).await?)
             .context("unexpected play/pause result")?;
         Ok(Outcome { status })
     }
@@ -168,7 +169,8 @@ impl Session {
         };
         let Audio { level, muted } = current.after(change);
         let write = format!("({WRITE_AUDIO})({level}, {muted})");
-        self.evaluate(&write).await?;
+        // Unmuting a video that started muted needs the user too.
+        self.evaluate_as_user(&write).await?;
         let status = if muted {
             Status::Muted
         } else {
@@ -190,11 +192,21 @@ impl Session {
     }
 
     async fn evaluate(&self, expression: &str) -> Result<Value> {
+        self.run_script(expression, false).await
+    }
+
+    // The page counts this as the user's own action from then on, so it may also ask them to
+    // confirm before they leave it.
+    async fn evaluate_as_user(&self, expression: &str) -> Result<Value> {
+        self.run_script(expression, true).await
+    }
+
+    async fn run_script(&self, expression: &str, user_gesture: bool) -> Result<Value> {
         let params = json!({
             "expression": expression,
             "awaitPromise": true,
             "returnByValue": true,
-            "userGesture": true,
+            "userGesture": user_gesture,
         });
         let mut result = self.call("Runtime.evaluate", params).await?;
         if let Some(details) = result.get("exceptionDetails") {

@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
@@ -18,51 +18,10 @@ use crate::{
     protocol::{Outcome, Page, Status},
 };
 
-const TOGGLE_PLAYBACK: &str = r#"
-(async () => {
-  const video = document.querySelector("video");
-  if (!video) return "no_video";
-  if (video.paused) {
-    await video.play();
-    return "playing";
-  }
-  video.pause();
-  return "paused";
-})()
-"#;
-
-const READ_AUDIO: &str = r##"
-(() => {
-  const video = document.querySelector("video");
-  if (!video) return null;
-  const youtube = document.querySelector("#movie_player");
-  if (youtube?.getVolume) {
-    return { level: Math.round(youtube.getVolume()), muted: youtube.isMuted() };
-  }
-  return { level: Math.round(video.volume * 100), muted: video.muted };
-})()
-"##;
-
-const WRITE_AUDIO: &str = r##"
-(level, muted) => {
-  const youtube = document.querySelector("#movie_player");
-  if (youtube?.setVolume) {
-    youtube.setVolume(level);
-    if (muted) youtube.mute();
-    else youtube.unMute();
-    return;
-  }
-  const video = document.querySelector("video");
-  if (!video) return;
-  video.volume = level / 100;
-  video.muted = muted;
-}
-"##;
-
 const PAGE: &str = concat!(
-    "(action, id) => (",
+    "(action, text) => (",
     include_str!("page.js"),
-    ")(action, id, [",
+    ")(action, text, [",
     include_str!("sites/youtube.js"),
     ",",
     include_str!("sites/netflix.js"),
@@ -78,7 +37,7 @@ pub enum VolumeChange {
     ToggleMute,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 struct Audio {
     level: u8,
     muted: bool,
@@ -104,6 +63,27 @@ impl Audio {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reaction {
+    Done(Status),
+    Navigate(String),
+    Mouse {
+        x: f64,
+        y: f64,
+        action: MouseAction,
+        by: f64,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MouseAction {
+    Move,
+    Click,
+    Scroll,
+}
+
+#[derive(Deserialize)]
 struct Version {
     #[serde(rename = "webSocketDebuggerUrl")]
     socket_url: String,
@@ -113,6 +93,7 @@ pub struct Session {
     debug_port: u16,
     tv_url: String,
     target_id: Mutex<String>,
+    audio: Mutex<Option<Audio>>,
 }
 
 impl Session {
@@ -126,56 +107,72 @@ impl Session {
         })
     }
 
-    pub async fn toggle_playback(&self) -> Result<Outcome> {
-        let status = serde_json::from_value(self.evaluate(TOGGLE_PLAYBACK).await?)
-            .context("unexpected play/pause result")?;
-        Ok(Outcome { status })
-    }
-
     pub async fn change_volume(&self, change: VolumeChange) -> Result<Outcome> {
-        let current: Option<Audio> = serde_json::from_value(self.evaluate(READ_AUDIO).await?)
-            .context("unexpected volume result")?;
+        let mut remembered = self.audio.lock().await;
+        let current: Option<Audio> =
+            serde_json::from_value(self.evaluate(&page_script("audio", "")).await?)
+                .context("unexpected volume result")?;
         let Some(current) = current else {
             return Ok(Outcome {
                 status: Status::NoVideo,
             });
         };
-        let Audio { level, muted } = current.after(change);
-        let write = format!("({WRITE_AUDIO})({level}, {muted})");
-        self.evaluate(&write).await?;
-        let status = if muted {
+        let audio = current.after(change);
+        let text = serde_json::to_string(&audio)?;
+        self.evaluate(&page_script("set_audio", &text)).await?;
+        *remembered = Some(audio);
+        let status = if audio.muted {
             Status::Muted
         } else {
-            Status::Volume(level)
+            Status::Volume(audio.level)
         };
         Ok(Outcome { status })
     }
 
     pub async fn read_page(&self) -> Result<Page> {
-        let page = self.evaluate(&page_script("read", "")).await?;
+        let remembered = *self.audio.lock().await;
+        let text = serde_json::to_string(&remembered)?;
+        let page = self.evaluate(&page_script("read", &text)).await?;
         let mut page: Page = serde_json::from_value(page).context("unexpected page contents")?;
         page.home = page.url == self.tv_url;
         Ok(page)
     }
 
-    pub async fn search(&self, text: &str) -> Result<Outcome> {
-        let url = self.evaluate(&page_script("search", text)).await?;
-        let url = url.as_str().context("this app has no search")?;
-        self.navigate(url).await
-    }
-
-    pub async fn select_card(&self, id: &str) -> Result<Outcome> {
-        self.use_card("select", id).await
-    }
-
-    pub async fn scroll_to_card(&self, id: &str) -> Result<Outcome> {
-        self.use_card("scroll", id).await
-    }
-
-    async fn use_card(&self, action: &str, id: &str) -> Result<Outcome> {
-        let status = self.evaluate(&page_script(action, id)).await?;
-        let status = serde_json::from_value(status).context("unexpected card result")?;
+    pub async fn act(&self, action: &str, text: &str) -> Result<Outcome> {
+        let reaction = self.evaluate(&page_script(action, text)).await?;
+        let status = match serde_json::from_value(reaction).context("unexpected page result")? {
+            Reaction::Done(status) => status,
+            Reaction::Navigate(url) => return self.navigate(&url).await,
+            Reaction::Mouse { x, y, action, by } => {
+                self.mouse(x, y, action, by).await?;
+                Status::Done
+            }
+        };
         Ok(Outcome { status })
+    }
+
+    async fn mouse(&self, x: f64, y: f64, action: MouseAction, by: f64) -> Result<()> {
+        let events: &[&str] = match action {
+            MouseAction::Move => &["mouseMoved"],
+            MouseAction::Click => &["mouseMoved", "mousePressed", "mouseReleased"],
+            MouseAction::Scroll => &["mouseWheel"],
+        };
+        for event in events {
+            let mut params = json!({ "type": event, "x": x, "y": y });
+            match *event {
+                "mousePressed" | "mouseReleased" => {
+                    params["button"] = "left".into();
+                    params["clickCount"] = 1.into();
+                }
+                "mouseWheel" => {
+                    params["deltaX"] = 0.into();
+                    params["deltaY"] = by.into();
+                }
+                _ => {}
+            }
+            self.call("Input.dispatchMouseEvent", params).await?;
+        }
+        Ok(())
     }
 
     pub async fn back(&self) -> Result<Outcome> {
@@ -284,6 +281,7 @@ pub async fn open_session(config: &Config, browser: &str) -> Result<Session> {
         debug_port: config.debug_port,
         tv_url,
         target_id: Mutex::new(target_id),
+        audio: Mutex::new(None),
     })
 }
 

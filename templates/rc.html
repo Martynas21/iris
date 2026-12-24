@@ -6,6 +6,7 @@
 <title>Iris remote</title>
 <style>
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0 auto;
     max-width: 40rem;
@@ -16,7 +17,11 @@
     color: #f3f1ec;
     font-family: system-ui, sans-serif;
   }
-  button {
+  h1, h2, p { margin: 0; overflow-wrap: anywhere; }
+  h1 { font-size: 1.375rem; }
+  h2 { font-size: 1.125rem; }
+  button, select {
+    min-height: 3.5rem;
     border: 0;
     border-radius: 0.75rem;
     background: #252a35;
@@ -26,12 +31,14 @@
     touch-action: manipulation;
   }
   button:active { background: #394152; }
-  button:focus-visible { outline: 3px solid #f3f1ec; outline-offset: 3px; }
-  #tiles { display: grid; gap: 1rem; padding: 1rem; }
-  #tiles[hidden] { display: none; }
+  :is(button, select, input):focus-visible { outline: 3px solid #f3f1ec; outline-offset: 2px; }
+  main { flex: 1; display: grid; align-content: start; gap: 1.25rem; padding: 1rem 0; }
+  main > * { min-width: 0; margin: 0 1rem; }
+  .main { background: #f3f1ec; color: #101217; }
+  .main:active { background: #cfccc4; }
+
+  #tiles { display: grid; gap: 1rem; }
   #tiles button { min-height: 6rem; font-size: 1.25rem; }
-  #search { padding: 1rem 1rem 0; }
-  #search[hidden] { display: none; }
   #search input {
     width: 100%;
     min-height: 3.5rem;
@@ -43,69 +50,114 @@
     font: inherit;
   }
   #search input::placeholder { color: #a9afbd; }
-  #search input:focus-visible { outline: 3px solid #f3f1ec; outline-offset: 1px; }
-  #details { display: grid; gap: 0.75rem; padding: 1rem; }
-  #details[hidden] { display: none; }
-  #details > img { width: 100%; aspect-ratio: 16 / 9; border-radius: 0.75rem; object-fit: cover; background: #252a35; }
-  #details h1, #details p { margin: 0; overflow-wrap: anywhere; }
-  #details h1 { font-size: 1.375rem; }
+  #sections { margin: 0; padding: 0 1rem; display: flex; gap: 0.5rem; overflow-x: auto; scrollbar-width: none; }
+  #sections button { flex: none; min-height: 2.75rem; padding: 0 1rem; }
+
+  #player, #details { display: grid; gap: 0.75rem; }
+  :is(#player, #details) img { width: 100%; aspect-ratio: 16 / 9; border-radius: 0.75rem; object-fit: cover; background: #252a35; }
   #details p { line-height: 1.45; }
-  #details > button { min-height: 3.5rem; }
-  #details #start { min-height: 4.5rem; background: #f3f1ec; color: #101217; font-size: 1.25rem; }
-  .cards { flex: 1; display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: 1rem 0.75rem; padding: 1rem; }
-  .cards button { min-width: 0; padding: 0; background: none; font-size: 0.875rem; text-align: left; align-self: start; }
+  #subtitle { color: #a9afbd; }
+  #position { width: 100%; height: 2.75rem; margin: 0; accent-color: #f3f1ec; touch-action: none; }
+  #times { display: flex; justify-content: space-between; color: #a9afbd; font-variant-numeric: tabular-nums; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+  .actions .main { grid-column: 1 / -1; min-height: 4.5rem; font-size: 1.25rem; }
+  .menus { display: grid; gap: 0.5rem; }
+  .menus label { display: grid; grid-template-columns: 6rem 1fr; align-items: center; gap: 0.75rem; }
+  .menus select { min-width: 0; width: 100%; padding: 0 0.75rem; }
+
+  #rows { margin: 0; display: grid; gap: 1.75rem; }
+  #rows section { min-width: 0; display: grid; gap: 0.75rem; }
+  #rows h2 { padding: 0 1rem; }
+  .cards { padding: 0 1rem; display: grid; grid-template-columns: 1fr 1fr; gap: 1rem 0.75rem; }
+  .strip .cards { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: 42%; overflow-x: auto; scrollbar-width: none; }
+  .cards button { min-width: 0; min-height: 0; padding: 0; background: none; font-size: 0.875rem; text-align: left; align-self: start; }
   .cards button:active { opacity: 0.6; }
   .cards img { display: block; width: 100%; aspect-ratio: 16 / 9; margin-bottom: 0.5rem; border-radius: 0.5rem; object-fit: cover; background: #252a35; }
   .cards span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; line-height: 1.35; }
+  .cards small { display: block; margin-top: 0.25rem; overflow: hidden; color: #a9afbd; font-size: 0.8125rem; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+
+  #touchpad {
+    min-height: 55dvh;
+    display: grid;
+    place-content: center;
+    padding: 1rem;
+    border: 1px solid #394152;
+    border-radius: 0.75rem;
+    background: #181c24;
+    color: #a9afbd;
+    line-height: 1.6;
+    text-align: center;
+    touch-action: none;
+    user-select: none;
+  }
   #controls {
     position: sticky;
     bottom: 0;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(12, 1fr);
     gap: 0.5rem;
     padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
     background: #101217;
     border-top: 1px solid #252a35;
   }
-  #controls button { min-height: 3.5rem; }
-  #controls #play { background: #f3f1ec; color: #101217; }
-  #status { grid-column: 1 / -1; min-height: 1.5em; margin: 0; line-height: 1.5; text-align: center; overflow-wrap: anywhere; }
+  #controls button { grid-column: span 4; }
+  #controls .quarter { grid-column: span 3; }
+  #status { grid-column: 1 / -1; min-height: 1.5em; line-height: 1.5; text-align: center; }
 </style>
 </head>
 <body>
+<main>
 <div id="tiles" hidden>
 {% for tile in tiles %}
 <button data-command="open" data-tile="{{ tile.name }}">{{ tile.name }}</button>
 {% endfor %}
 </div>
+<div id="touchpad" hidden>Drag to move the pointer<br>Tap to click<br>Two fingers to scroll</div>
 <form id="search" hidden>
 <input type="search" aria-label="Search" placeholder="Search" enterkeyhint="search" autocomplete="off">
 </form>
+<div id="sections" hidden></div>
+<div id="player" hidden>
+<img alt="" referrerpolicy="no-referrer">
+<div><h1></h1><p id="subtitle"></p></div>
+<div id="scrub">
+<input id="position" type="range" min="0" step="1" aria-label="Position">
+<div id="times"><span></span><span></span></div>
+</div>
+<div class="actions"></div>
+<div class="menus"></div>
+</div>
 <div id="details" hidden>
 <img alt="" referrerpolicy="no-referrer">
 <h1></h1>
-<button data-command="select" data-card="play" id="start"></button>
+<div class="actions"></div>
 <p></p>
-<button data-command="select" data-card="close">Close</button>
+<div class="menus"></div>
 </div>
-<div id="cards" class="cards"></div>
+<div id="rows"></div>
+</main>
 <div id="controls">
 <p id="status" role="status"></p>
-<button data-command="back">Back</button>
-<button data-command="home">Home</button>
-<button data-command="play_pause" id="play">Play/Pause</button>
-<button data-command="volume_down" aria-label="Volume down">Vol −</button>
-<button data-command="mute">Mute</button>
-<button data-command="volume_up" aria-label="Volume up">Vol +</button>
+<button data-command="skip" data-seconds="-10" data-needs="seek" aria-label="Back 10 seconds">−10 s</button>
+<button data-command="play_pause" data-needs="player" class="main" id="play">Play/Pause</button>
+<button data-command="skip" data-seconds="10" data-needs="seek" aria-label="Forward 10 seconds">+10 s</button>
+<button data-command="volume_down" data-needs="player" aria-label="Volume down">Vol −</button>
+<button data-command="mute" data-needs="player" id="mute">Mute</button>
+<button data-command="volume_up" data-needs="player" aria-label="Volume up">Vol +</button>
+<button data-command="back" data-needs="app">Back</button>
+<button data-command="home" data-needs="app">Home</button>
+<button data-needs="app" id="pad" aria-pressed="false">Touchpad</button>
 </div>
 <script>
-  const status = document.querySelector("#status");
+  const find = (selector, parent = document) => parent.querySelector(selector);
+  const make = (name, text = "") => Object.assign(document.createElement(name), { textContent: text });
+  const status = find("#status");
   const labels = {
     opened: "Opened",
     playing: "Playing",
     paused: "Paused",
     no_video: "No video on this page",
-    no_card: "That card is no longer on the TV",
+    no_card: "That's no longer on the TV",
     muted: "Muted",
     done: "",
   };
@@ -127,99 +179,263 @@
     }
   }
   document.addEventListener("click", (event) => {
-    const button = event.target.closest("button");
-    if (button) run(button.dataset);
+    const { command, seconds, tile, card } = event.target.closest("button")?.dataset ?? {};
+    if (command) run({ command, tile, card, seconds: seconds && Number(seconds) });
   });
-  const search = document.querySelector("#search");
-  const query = search.querySelector("input");
-  search.addEventListener("submit", (event) => {
+  document.addEventListener("change", (event) => {
+    if (event.target.matches(".menus select")) run({ command: "select", card: event.target.value });
+  });
+
+  const query = find("#search input");
+  find("#search").addEventListener("submit", (event) => {
     event.preventDefault();
     if (!query.value.trim()) return;
     query.blur();
     run({ command: "search", query: query.value.trim() });
   });
 
-  const tiles = document.querySelector("#tiles");
-  const details = document.querySelector("#details");
-  const places = new Map();
-  const list = document.querySelector("#cards");
-  const buttons = new Map();
-  let page = "";
-  let shown = "";
-  let scrolledByHand = false;
-  let sentCard = "";
+  const scrub = find("#position");
+  let scrubbing = false;
+  const time = (seconds) => {
+    const whole = Math.max(0, Math.round(seconds));
+    const parts = [Math.floor(whole / 60) % 60, whole % 60].map((part) => String(part).padStart(2, "0"));
+    const hours = Math.floor(whole / 3600);
+    return hours ? `${hours}:${parts.join(":")}` : `${Number(parts[0])}:${parts[1]}`;
+  };
+  function showTimes() {
+    const [now, end] = find("#times").children;
+    now.textContent = time(scrub.value);
+    end.textContent = time(scrub.max);
+    scrub.setAttribute("aria-valuetext", time(scrub.value));
+  }
+  scrub.addEventListener("input", () => { scrubbing = true; showTimes(); });
+  scrub.addEventListener("change", async () => {
+    await run({ command: "seek", seconds: Number(scrub.value) });
+    scrubbing = false;
+  });
 
-  function button(card) {
+  const shown = new Map();
+  function show(part, value, render) {
+    const latest = JSON.stringify(value);
+    if (shown.get(part) === latest) return;
+    shown.set(part, latest);
+    render(value);
+  }
+
+  function choice({ id, title }) {
+    const button = make("button", title);
+    button.dataset.command = "select";
+    button.dataset.card = id;
+    return button;
+  }
+  function showActions(parent, actions) {
+    find(".actions", parent).replaceChildren(...actions.map((action) => {
+      const button = choice(action);
+      if (action.id === "play") button.className = "main";
+      return button;
+    }));
+  }
+  function showMenus(parent, menus) {
+    if (parent.contains(document.activeElement) && document.activeElement.matches("select")) document.activeElement.blur();
+    find(".menus", parent).replaceChildren(...menus.map((menu) => {
+      const select = make("select");
+      if (!menu.options.some((option) => option.on)) {
+        const prompt = new Option("Choose…", "", true, true);
+        prompt.disabled = true;
+        select.append(prompt);
+      }
+      select.append(...menu.options.map((option) => new Option(option.title, option.id, option.on, option.on)));
+      const label = make("label");
+      label.append(make("span", menu.title), select);
+      return label;
+    }));
+  }
+
+  function showImage(parent, source) {
+    const image = find("img", parent);
+    image.hidden = !source;
+    if (source && image.src !== source) image.src = source;
+  }
+
+  const buttons = new Map();
+  function cardButton(card) {
     let button = buttons.get(card.id);
     if (!button) {
-      button = document.createElement("button");
-      button.dataset.command = "select";
-      button.dataset.card = card.id;
-      const image = document.createElement("img");
+      button = choice({ id: card.id, title: "" });
+      const image = make("img");
       image.alt = "";
       image.loading = "lazy";
       image.referrerPolicy = "no-referrer";
-      button.append(image, document.createElement("span"));
+      button.append(image, make("span"), make("small"));
       buttons.set(card.id, button);
     }
-    const [image, title] = button.children;
-    if (image.src !== card.image) image.src = card.image;
+    const [image, title, detail] = button.children;
+    if (card.image && image.src !== card.image) image.src = card.image;
     title.textContent = card.title;
+    detail.textContent = card.detail;
     return button;
   }
-
-  function showDetails(title) {
-    details.hidden = !title;
-    if (!title) return;
-    const image = details.querySelector("img");
-    image.hidden = !title.image;
-    if (image.src !== title.image) image.src = title.image;
-    details.querySelector("h1").textContent = title.title;
-    details.querySelector("p").textContent = title.synopsis;
-    const start = details.querySelector("#start");
-    start.hidden = !title.play;
-    start.textContent = title.play;
+  const sections = new Map();
+  function showRows(rows) {
+    const elements = rows.map((row, index) => {
+      const key = `${index}:${row.title}`;
+      let section = sections.get(key);
+      if (!section) {
+        section = make("section");
+        const cards = make("div");
+        cards.className = "cards";
+        section.append(make("h2", row.title), cards);
+        sections.set(key, section);
+      }
+      const [title, cards] = section.children;
+      title.hidden = !row.title;
+      section.className = row.strip ? "strip" : "";
+      const wanted = row.cards.map(cardButton);
+      if (wanted.length !== cards.children.length || wanted.some((button, index) => button !== cards.children[index])) {
+        const place = cards.scrollLeft;
+        cards.replaceChildren(...wanted);
+        cards.scrollLeft = place;
+      }
+      return section;
+    });
+    const list = find("#rows");
+    if (elements.length !== list.children.length || elements.some((section, index) => section !== list.children[index])) {
+      const places = elements.map((section) => section.lastElementChild.scrollLeft);
+      list.replaceChildren(...elements);
+      elements.forEach((section, index) => { section.lastElementChild.scrollLeft = places[index]; });
+    }
   }
+
+  const places = new Map();
+  let page = "";
+  let scrolledByHand = false;
+  let sentCard = "";
+  let touchpad = false;
 
   async function refresh() {
     if (document.hidden) return;
     const response = await fetch("/api/page");
     if (response.status === 401) return location.reload();
     if (!response.ok) {
-      tiles.hidden = false;
+      find("#tiles").hidden = false;
       return;
     }
-    const latest = await response.text();
-    if (latest === shown) return;
-    shown = latest;
-    const { home, url, searchable, cards, details } = JSON.parse(latest);
+    const { home, url, searchable, sections: links, rows, details, player } = await response.json();
     const moved = url !== page;
     if (moved) {
       places.set(page, scrollY);
-      if (home) places.clear();
+      if (home) {
+        places.clear();
+        query.value = "";
+        touchpad = false;
+      }
       page = url;
       scrolledByHand = false;
       sentCard = "";
       buttons.clear();
+      sections.clear();
+      shown.clear();
     }
-    tiles.hidden = !home;
-    search.hidden = !searchable || Boolean(details);
-    if (home) query.value = "";
-    showDetails(details);
-    list.replaceChildren(...(details?.episodes ?? cards).map(button));
+
+    find("#tiles").hidden = !home;
+    find("#touchpad").hidden = !touchpad;
+    find("#pad").setAttribute("aria-pressed", touchpad);
+    find("#pad").classList.toggle("main", touchpad);
+    find("#search").hidden = touchpad || !searchable || Boolean(details);
+    find("#sections").hidden = touchpad || !links.length || Boolean(details || player);
+    find("#player").hidden = touchpad || !player;
+    find("#details").hidden = touchpad || !details;
+    find("#rows").hidden = touchpad;
+    const has = { app: !home, player: Boolean(player), seek: Boolean(player?.seekable) };
+    for (const button of document.querySelectorAll("[data-needs]")) button.hidden = !has[button.dataset.needs];
+
+    show("sections", links, (links) => find("#sections").replaceChildren(...links.map(choice)));
+    show("rows", rows, showRows);
+    if (player) {
+      const box = find("#player");
+      find("h1", box).textContent = player.title;
+      showImage(box, player.image);
+      find("#subtitle").textContent = player.subtitle;
+      find("#scrub").hidden = !player.seekable;
+      find("#play").textContent = player.paused ? "Play" : "Pause";
+      find("#mute").textContent = player.muted ? "Unmute" : "Mute";
+      if (!scrubbing) {
+        scrub.max = Math.round(player.duration);
+        scrub.value = Math.round(player.position);
+        showTimes();
+      }
+      show("playerActions", player.actions, (actions) => showActions(box, actions));
+      show("playerMenus", player.menus, (menus) => showMenus(box, menus));
+    }
+    if (details) {
+      const box = find("#details");
+      showImage(box, details.image);
+      find("h1", box).textContent = details.title;
+      find("p", box).textContent = details.synopsis;
+      show("detailActions", details.actions, (actions) => showActions(box, actions));
+      show("detailMenus", details.menus, (menus) => showMenus(box, menus));
+    }
     if (moved) scrollTo(0, places.get(url) ?? 0);
   }
 
   async function follow() {
-    if (!details.hidden || !scrolledByHand || !list.children.length) return;
+    const cards = [...document.querySelectorAll("section:not(.strip) .cards > button, .strip .cards > button:first-child")];
+    if (touchpad || !scrolledByHand || !find("#details").hidden || !cards.length) return;
     const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 50;
     const middle = innerHeight / 2;
-    const card = atEnd
-      ? list.lastElementChild
-      : [...list.children].find((card) => card.getBoundingClientRect().bottom >= middle);
+    const card = atEnd ? cards.at(-1) : cards.find((card) => card.getBoundingClientRect().bottom >= middle);
     if (!card || card.dataset.card === sentCard) return;
     sentCard = card.dataset.card;
     await send({ command: "scroll_to", card: sentCard });
+  }
+
+  const pad = find("#touchpad");
+  const moves = { x: 0, y: 0, scroll: 0 };
+  let touches = new Map();
+  let dragged = false;
+  let fingers = 0;
+  find("#pad").addEventListener("click", () => {
+    touchpad = !touchpad;
+    scrollTo(0, 0);
+    refresh().catch(() => {});
+  });
+  pad.addEventListener("pointerdown", (event) => {
+    pad.setPointerCapture(event.pointerId);
+    if (!touches.size) { dragged = false; fingers = 0; }
+    touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    fingers = Math.max(fingers, touches.size);
+  });
+  pad.addEventListener("pointermove", (event) => {
+    const last = touches.get(event.pointerId);
+    if (!last) return;
+    const x = event.clientX - last.x;
+    const y = event.clientY - last.y;
+    if (!dragged && Math.hypot(x, y) < 6) return;
+    dragged = true;
+    touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (fingers > 1) moves.scroll -= y / touches.size / innerHeight;
+    else {
+      moves.x += x / pad.clientWidth;
+      moves.y += y / pad.clientWidth;
+    }
+  });
+  const lift = (event) => {
+    touches.delete(event.pointerId);
+    if (event.type === "pointerup" && !touches.size && !dragged && fingers === 1) run({ command: "tap" });
+  };
+  pad.addEventListener("pointerup", lift);
+  pad.addEventListener("pointercancel", lift);
+  async function movePointer() {
+    if (moves.x || moves.y) {
+      const { x, y } = moves;
+      moves.x = moves.y = 0;
+      await send({ command: "point", x, y });
+    }
+    if (moves.scroll) {
+      const by = moves.scroll;
+      moves.scroll = 0;
+      await send({ command: "scroll", by });
+    }
   }
 
   async function repeat(task, delay) {
@@ -231,6 +447,7 @@
   }
   repeat(refresh, 1000);
   repeat(follow, 250);
+  repeat(movePointer, 30);
 </script>
 </body>
 </html>

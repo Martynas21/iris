@@ -15,6 +15,7 @@ use axum::{
 };
 use qrcode::{QrCode, render::svg};
 use serde::Deserialize;
+use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::{
@@ -247,14 +248,22 @@ async fn command(
     let session = controlled_session(&state, connection, &headers)?;
     let result = match command {
         TvCommand::Home => session.navigate(&state.config.tv_url()).await,
-        TvCommand::PlayPause => session.toggle_playback().await,
+        TvCommand::PlayPause => session.act("toggle", "").await,
         TvCommand::VolumeUp => session.change_volume(VolumeChange::Up).await,
         TvCommand::VolumeDown => session.change_volume(VolumeChange::Down).await,
         TvCommand::Mute => session.change_volume(VolumeChange::ToggleMute).await,
         TvCommand::Back => session.back().await,
-        TvCommand::Search { query } => session.search(&query).await,
-        TvCommand::Select { card } => session.select_card(&card).await,
-        TvCommand::ScrollTo { card } => session.scroll_to_card(&card).await,
+        TvCommand::Select { card } => session.act("select", &card).await,
+        TvCommand::ScrollTo { card } => session.act("scroll", &card).await,
+        TvCommand::Search { query } => session.act("search", &query).await,
+        TvCommand::Seek { seconds } => session.act("seek", &seconds.to_string()).await,
+        TvCommand::Skip { seconds } => session.act("skip", &seconds.to_string()).await,
+        TvCommand::Point { x, y } => {
+            let distance = json!({ "x": x, "y": y });
+            session.act("point", &distance.to_string()).await
+        }
+        TvCommand::Tap => session.act("tap", "").await,
+        TvCommand::Scroll { by } => session.act("wheel", &by.to_string()).await,
         TvCommand::Open { tile } => {
             let tile = state
                 .config
@@ -556,6 +565,11 @@ mod tests {
             r#"{"command":"search","query":"films"}"#,
             r#"{"command":"select","card":"title:1"}"#,
             r#"{"command":"scroll_to","card":"title:1"}"#,
+            r#"{"command":"seek","seconds":10}"#,
+            r#"{"command":"skip","seconds":-10}"#,
+            r#"{"command":"point","x":0.1,"y":0.1}"#,
+            r#"{"command":"tap"}"#,
+            r#"{"command":"scroll","by":0.1}"#,
         ] {
             let unpaired = [(header::HOST, host)];
             let response = iris

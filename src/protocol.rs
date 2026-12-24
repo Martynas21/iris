@@ -10,6 +10,7 @@ pub enum TvCommand {
     VolumeDown,
     Mute,
     Back,
+    ShowPairing,
     Select { card: String },
     ScrollTo { card: String },
     Search { query: String },
@@ -106,4 +107,5 @@ pub enum Status {
     Volume(u8),
     Muted,
     Done,
+    PairingShown,
 }

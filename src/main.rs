@@ -45,6 +45,8 @@ enum Command {
     Open { tile: String },
     #[command(about = "Play or pause the video on the TV")]
     PlayPause,
+    #[command(about = "Show the pairing code on the TV")]
+    Pair,
 }
 
 #[tokio::main]
@@ -59,6 +61,7 @@ async fn main() -> Result<()> {
         }
         Command::Open { tile } => send(&config, TvCommand::Open { tile }).await,
         Command::PlayPause => send(&config, TvCommand::PlayPause).await,
+        Command::Pair => send(&config, TvCommand::ShowPairing).await,
     }
 }
 
@@ -137,6 +140,7 @@ async fn run(config: Config, browser: &str) -> Result<()> {
         session: Arc::new(OnceLock::new()),
         pairing: Arc::new(pairing),
         host_name: platform::local_host_name().await,
+        locale: platform::locale().await,
     };
     let app = server::router(state.clone()).into_make_service_with_connect_info::<Connection>();
     let open_tv = async {
@@ -148,7 +152,7 @@ async fn run(config: Config, browser: &str) -> Result<()> {
             .map_err(|_| anyhow!("the TV session was already open"))?;
         println!("Ready. On your phone, on the same Wi-Fi, open:");
         println!("  {}", state.remote_urls().join("\n  or "));
-        println!("Then enter the code shown on the TV page.");
+        println!("Then enter the code shown on the TV. If there isn't one, run iris pair.");
         println!("On this computer, open http://localhost:{port}/rc (no code needed).");
         println!("Press Ctrl-C to stop Iris and close the TV session.");
         pending::<Result<()>>().await
@@ -188,6 +192,7 @@ async fn send(config: &Config, command: TvCommand) -> Result<()> {
             Status::Volume(level) => format!("Volume {level}%"),
             Status::Muted => "Muted".to_owned(),
             Status::Done => "Done".to_owned(),
+            Status::PairingShown => "The pairing code is on the TV for 10 minutes.".to_owned(),
         }
     );
     Ok(())

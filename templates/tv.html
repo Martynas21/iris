@@ -4,67 +4,71 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Iris</title>
+<link rel="icon" href="data:,">
 <style>
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    min-height: 100vh;
-    padding: 5vh 5vw;
+  * { box-sizing: border-box; margin: 0; }
+  /* 1vh of the largest 16:9 screen that fits in the window, so that in a narrower window the text
+     shrinks with the width. */
+  :root { --u: min(1vh, 0.5625vw); }
+  html, body { height: 100%; overflow: hidden; background: #000; }
+  body { color: #fff; font-family: "Avenir Next", Avenir, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+
+  .clock, .date, .apps, .pair { position: fixed; transition: opacity 0.5s; }
+  :is(.swapping, .closing) :is(.clock, .date, .apps, .pair) { opacity: 0; }
+  body:not([data-side]) :is(.clock, .date, .apps, .pair) { visibility: hidden; }
+
+  .clock { left: 5vw; top: calc(7 * var(--u)); font-size: calc(24 * var(--u)); line-height: 0.8; font-weight: 500; letter-spacing: -0.055em; white-space: nowrap; }
+  .date { left: 5.6vw; top: calc(29.5 * var(--u)); font-size: calc(4 * var(--u)); line-height: 1.2; font-weight: 500; white-space: nowrap; }
+  .apps {
+    left: 5.6vw;
+    bottom: calc(6 * var(--u));
     display: flex;
-    flex-direction: column;
-    background: #101217;
-    color: #f3f1ec;
-    font-family: system-ui, sans-serif;
-  }
-  h1 { margin: 0 0 6vh; font-size: 3vw; font-weight: 600; }
-  nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.5vw; }
-  a {
-    display: grid;
-    place-items: center;
-    aspect-ratio: 16 / 9;
-    border-radius: 1vw;
-    background: #252a35;
-    color: inherit;
-    font-size: 2.5vw;
+    flex-wrap: wrap;
+    column-gap: 3.5vw;
+    max-width: 40vw;
+    padding: 0;
+    list-style: none;
+    font-size: calc(5.6 * var(--u));
+    line-height: 1.1;
     font-weight: 600;
-    text-decoration: none;
   }
-  footer {
-    margin-top: auto;
-    padding-top: 5vh;
-    display: flex;
-    justify-content: end;
-    font-size: 1.6vw;
-    line-height: 1.5;
+  .apps li { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pair { right: 5.6vw; bottom: calc(6 * var(--u)); display: flex; align-items: end; gap: 1.4vw; font-size: calc(2.6 * var(--u)); font-weight: 500; text-align: right; }
+  .pair[hidden] { display: none; }
+  #code { font-size: calc(5.4 * var(--u)); line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #code span + span { margin-left: 0.25em; }
+  #qr svg { display: block; width: calc(13 * var(--u)); height: calc(13 * var(--u)); }
+
+  [data-side="right"] :is(.clock, .date) { left: auto; right: 5.6vw; }
+
+  /* On the hills up to three names go along the bottom. More would reach the pale hills, so they go
+     under the date, where the scene is darkened. On the sea they always do. */
+  [data-theme="sea"] .apps,
+  .apps:has(li:nth-child(4)) { top: calc(41 * var(--u)); bottom: auto; }
+  .apps:has(li:nth-child(5)) { top: calc(36 * var(--u)); max-height: calc(44 * var(--u)); overflow: hidden; font-size: calc(4 * var(--u)); }
+  [data-side="right"] .apps:has(li:nth-child(4)),
+  [data-theme="sea"][data-side="right"] .apps { left: auto; right: 5.6vw; justify-content: end; }
+  [data-theme="sea"][data-side="left"] .pair { right: auto; left: 5.6vw; flex-direction: row-reverse; text-align: left; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .clock, .date, .apps, .pair { transition: none; }
   }
-  #pairing { display: flex; align-items: end; gap: 2.5vw; }
-  #qr svg { display: block; width: 13vw; height: 13vw; border-radius: 0.6vw; }
-  #code { font-size: 4vw; font-weight: 600; line-height: 1; letter-spacing: 0.15em; font-variant-numeric: tabular-nums; }
 </style>
 </head>
-<body>
-<h1>Iris</h1>
-<nav>
+<body data-theme="{{ theme }}"{% if let Some(locale) = locale %} data-locale="{{ locale }}"{% endif %}>
+<canvas aria-hidden="true"></canvas>
+<div class="clock"></div>
+<div class="date"></div>
+<ul class="apps">
 {% for tile in tiles %}
-<a href="{{ tile.url }}">{{ tile.name }}</a>
+<li>{{ tile.name }}</li>
 {% endfor %}
-</nav>
-<footer>
-<div id="pairing">
-<div>{% if qr.is_some() %}Scan to pair, or enter code{% else %}Pairing code{% endif %}<div id="code">{{ code }}</div></div>
-{% if let Some(qr) = qr %}
-<div id="qr" role="img" aria-label="QR code for the phone remote">{{ qr|safe }}</div>
-{% endif %}
+</ul>
+<div class="pair" hidden>
+<div><span id="prompt"></span><div id="code"></div></div>
+<div id="qr" role="img" aria-label="QR code for the phone remote"></div>
 </div>
-</footer>
-<script>
-  const code = document.querySelector("#code");
-  setInterval(async () => {
-    try {
-      const response = await fetch("/tv/code");
-      if (response.ok && await response.text() !== code.textContent) location.reload();
-    } catch {}
-  }, 2000);
-</script>
+<script type="module" src="/tv/page.js"></script>
 </body>
 </html>

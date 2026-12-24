@@ -14,7 +14,7 @@ use axum::{
     serve::IncomingStream,
 };
 use qrcode::{QrCode, render::svg};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpListener;
 
@@ -22,7 +22,7 @@ use crate::{
     browser::{Session, VolumeChange},
     config::{Config, Tile},
     pairing::{PairError, Pairing},
-    protocol::{Outcome, Page, TvCommand},
+    protocol::{Outcome, Page, Status, TvCommand},
 };
 
 #[derive(Clone)]
@@ -31,6 +31,7 @@ pub struct AppState {
     pub session: Arc<OnceLock<Session>>,
     pub pairing: Arc<Pairing>,
     pub host_name: Option<String>,
+    pub locale: Option<String>,
 }
 
 impl AppState {
@@ -75,6 +76,12 @@ struct PairRequest {
 #[template(path = "tv.html")]
 struct TvPage<'a> {
     tiles: &'a [Tile],
+    theme: &'static str,
+    locale: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct VisibleCode {
     code: String,
     qr: Option<String>,
 }
@@ -98,12 +105,28 @@ const NOT_ALLOWED: Rejection = (StatusCode::FORBIDDEN, "request not allowed");
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/tv", get(tv))
-        .route("/tv/code", get(tv_code))
+        .route("/tv/pairing", get(tv_pairing))
+        .route(
+            "/tv/day.js",
+            get(script(include_str!("../static/tv/day.js"))),
+        )
+        .route(
+            "/tv/scene.js",
+            get(script(include_str!("../static/tv/scene.js"))),
+        )
+        .route(
+            "/tv/page.js",
+            get(script(include_str!("../static/tv/page.js"))),
+        )
         .route("/rc", get(rc))
         .route("/api/pair", post(pair))
         .route("/api/page", get(page))
         .route("/api/command", post(command))
         .with_state(state)
+}
+
+fn script(source: &'static str) -> impl IntoResponse + Clone {
+    ([(header::CONTENT_TYPE, "text/javascript")], source)
 }
 
 async fn tv(
@@ -114,15 +137,10 @@ async fn tv(
     if !is_this_computer(&state, connection, &headers) {
         return NOT_ALLOWED.into_response();
     }
-    let code = state.pairing.code(Instant::now());
-    let qr = state
-        .remote_urls()
-        .last()
-        .and_then(|url| qr_svg(url, &code));
     render(&TvPage {
         tiles: &state.config.tiles,
-        code,
-        qr,
+        theme: state.config.theme.name(),
+        locale: state.locale.as_deref(),
     })
 }
 
@@ -131,15 +149,22 @@ fn qr_svg(url: &str, code: &str) -> Option<String> {
     Some(qr.render::<svg::Color>().build())
 }
 
-async fn tv_code(
+async fn tv_pairing(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<Connection>,
     headers: HeaderMap,
-) -> Result<String, Rejection> {
+) -> Result<Json<Option<VisibleCode>>, Rejection> {
     if !is_this_computer(&state, connection, &headers) {
         return Err(NOT_ALLOWED);
     }
-    Ok(state.pairing.code(Instant::now()))
+    let visible = state.pairing.visible_code(Instant::now()).map(|code| {
+        let qr = state
+            .remote_urls()
+            .last()
+            .and_then(|url| qr_svg(url, &code));
+        VisibleCode { code, qr }
+    });
+    Ok(Json(visible))
 }
 
 async fn rc(
@@ -247,12 +272,13 @@ async fn command(
 ) -> Result<Json<Outcome>, (StatusCode, String)> {
     let session = controlled_session(&state, connection, &headers)?;
     let result = match command {
-        TvCommand::Home => session.navigate(&state.config.tv_url()).await,
+        TvCommand::Home => session.home().await,
         TvCommand::PlayPause => session.act("toggle", "").await,
         TvCommand::VolumeUp => session.change_volume(VolumeChange::Up).await,
         TvCommand::VolumeDown => session.change_volume(VolumeChange::Down).await,
         TvCommand::Mute => session.change_volume(VolumeChange::ToggleMute).await,
         TvCommand::Back => session.back().await,
+        TvCommand::ShowPairing => show_pairing(&state, session).await,
         TvCommand::Select { card } => session.act("select", &card).await,
         TvCommand::ScrollTo { card } => session.act("scroll", &card).await,
         TvCommand::Search { query } => session.act("search", &query).await,
@@ -269,12 +295,20 @@ async fn command(
                 .config
                 .tile(&tile)
                 .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no tile named {tile}")))?;
-            session.navigate(tile.url.as_str()).await
+            session.open(tile.url.as_str()).await
         }
     };
     result
         .map(Json)
         .map_err(|error| (StatusCode::BAD_GATEWAY, format!("{error:#}")))
+}
+
+async fn show_pairing(state: &AppState, session: &Session) -> anyhow::Result<Outcome> {
+    state.pairing.show(Instant::now());
+    session.home().await?;
+    Ok(Outcome {
+        status: Status::PairingShown,
+    })
 }
 
 fn is_known_address(state: &AppState, connection: Connection, headers: &HeaderMap) -> bool {
@@ -348,6 +382,8 @@ mod tests {
         local: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))),
     };
 
+    const SCRIPTS: [&str; 3] = ["/tv/day.js", "/tv/scene.js", "/tv/page.js"];
+
     struct Iris {
         state: AppState,
         _folder: TempDir,
@@ -355,16 +391,21 @@ mod tests {
 
     impl Iris {
         fn new() -> Self {
+            Self::with_setting("")
+        }
+
+        fn with_setting(setting: &str) -> Self {
             let folder = TempDir::new().unwrap();
-            let config = toml::from_str(
+            let config = toml::from_str(&format!(
                 r#"
+                {setting}
                 server_port = 7777
                 debug_port = 9333
                 [[tiles]]
                 name = "<b>Films</b>"
                 url = "https://example.com/"
                 "#,
-            )
+            ))
             .unwrap();
             let pairing = Pairing::load(folder.path().join("devices.toml")).unwrap();
             Self {
@@ -373,6 +414,7 @@ mod tests {
                     session: Arc::default(),
                     pairing: Arc::new(pairing),
                     host_name: Some("my-mac.local".into()),
+                    locale: None,
                 },
                 _folder: folder,
             }
@@ -432,18 +474,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tv_shows_the_code_and_qr_without_addresses() {
+    async fn the_tv_can_read_the_code_and_qr() {
         let iris = Iris::new();
+        let code = iris.state.pairing.code(Instant::now());
+        let body = text(iris.get(MAC, "127.0.0.1:7777", "/tv/pairing").await).await;
+        assert!(body.contains(&code));
+        assert!(body.contains("<svg"));
+        assert!(!body.contains(":7777/rc"));
+
+        iris.state
+            .pairing
+            .pair(&code, "Phone", Instant::now())
+            .unwrap();
+        let body = text(iris.get(MAC, "127.0.0.1:7777", "/tv/pairing").await).await;
+        assert_eq!(body, "null");
+    }
+
+    #[tokio::test]
+    async fn tv_page_has_the_theme_and_its_scripts() {
+        for (setting, theme) in [("", "hills"), (r#"theme = "sea""#, "sea")] {
+            let iris = Iris::with_setting(setting);
+            let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
+            assert!(html.contains(&format!(r#"data-theme="{theme}""#)));
+            assert!(html.contains("/tv/page.js"));
+        }
+        let iris = Iris::new();
+        for path in SCRIPTS {
+            let response = iris.get(MAC, "127.0.0.1:7777", path).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "text/javascript");
+        }
+    }
+
+    #[tokio::test]
+    async fn tv_page_has_the_locale_only_when_it_is_known() {
+        let mut iris = Iris::new();
         let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
-        assert!(!html.contains(":7777/rc"));
-        assert!(html.contains(&iris.state.pairing.code(Instant::now())));
-        assert!(html.contains("<svg"));
+        assert!(!html.contains("data-locale"));
+        iris.state.locale = Some("en-GB".into());
+        let html = text(iris.get(MAC, "127.0.0.1:7777", "/tv").await).await;
+        assert!(html.contains(r#"data-locale="en-GB""#));
+    }
+
+    #[tokio::test]
+    async fn asking_for_the_code_needs_a_running_tv() {
+        let iris = Iris::new();
+        let code = iris.state.pairing.code(Instant::now());
+        iris.state
+            .pairing
+            .pair(&code, "Phone", Instant::now())
+            .unwrap();
+        let headers = [(header::HOST, "localhost:7777")];
+        let body = r#"{"command":"show_pairing"}"#.to_owned();
+        let response = iris.post(MAC, "/api/command", &headers, body).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = text(iris.get(MAC, "localhost:7777", "/tv/pairing").await).await;
+        assert_eq!(body, "null");
     }
 
     #[tokio::test]
     async fn other_devices_and_hosts_cannot_read_the_code() {
         let iris = Iris::new();
-        for path in ["/tv", "/tv/code"] {
+        for path in ["/tv", "/tv/pairing"] {
             for (from, host) in [
                 (PHONE, "192.168.1.10:7777"),
                 (PHONE, "localhost:7777"),
@@ -545,7 +637,7 @@ mod tests {
     #[tokio::test]
     async fn unpaired_phones_cannot_use_any_button() {
         let iris = Iris::new();
-        for name in BUTTONS {
+        for name in BUTTONS.into_iter().chain(["show_pairing"]) {
             let headers = [(header::HOST, "192.168.1.10:7777")];
             let body = format!(r#"{{"command":"{name}"}}"#);
             let response = iris.post(PHONE, "/api/command", &headers, body).await;

@@ -126,7 +126,8 @@ function hoursSinceMoonrise(hour) {
 
 // The sun crosses from left to right by day; the moon does the same by night.
 // The rays are shortest in the middle, where the light passes close to the clock.
-// x is a fraction of the screen's width; y, size and reach are fractions of its height.
+// x is a fraction of the screen's width and y of its height. size and reach are fractions of the
+// height of the largest 16:9 screen that fits.
 export function lightAt(hour) {
   const isSun = hour > SUNRISE - TWILIGHT && hour < SUNSET + TWILIGHT;
   const progress = isSun

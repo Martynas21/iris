@@ -15,6 +15,10 @@ const TABS = 6;
 const TIME_LIMIT = 120_000;
 const WIDTH = 1920;
 const HEIGHT = 1080;
+const SCREEN = { width: WIDTH, height: HEIGHT };
+// Windows narrower than a TV's 16:9, and the hours at which the light and the text are closest.
+const NARROW_WINDOWS = [{ width: 1440, height: 1036 }, { width: 1440, height: 900 }];
+const NARROW_HOURS = [1, 2, 8.5, 12 + 50 / 60, 13 + 10 / 60, 19];
 // White text is 3:1 against this luminance.
 const MAX_LUMINANCE = 0.3;
 // Moments, in milliseconds of motion, at which the clouds are in different places.
@@ -277,8 +281,7 @@ async function openTab({ send, listeners }) {
     }
   });
   await Promise.all(["Page", "Runtime", "Log"].map((domain) => command(`${domain}.enable`)));
-  await command("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
-
+  const resize = (size) => command("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1, mobile: false });
   const run = async (fn, ...args) => {
     const { result, exceptionDetails } = await command("Runtime.evaluate", {
       expression: `(${fn})(...${JSON.stringify(args)})`,
@@ -299,8 +302,9 @@ async function openTab({ send, listeners }) {
   return {
     run,
     waitFor,
-    async load(url, { label, hour, locale = "en-GB", reducedMotion = false }) {
+    async load(url, { label, hour, locale = "en-GB", reducedMotion = false, size = SCREEN }) {
       name = label;
+      await resize(size);
       // A Wednesday in September makes the longest date.
       const start = new Date(2026, 8, 30, 0, Math.round(hour * 60)).getTime();
       if (dateScript) await command("Page.removeScriptToEvaluateOnNewDocument", { identifier: dateScript });
@@ -327,10 +331,10 @@ async function openTab({ send, listeners }) {
   };
 }
 
-function checkBoxes(name, boxes) {
+function checkBoxes(name, boxes, { width, height }) {
   const shown = Object.entries(boxes).filter(([, box]) => box.right > box.left && box.bottom > box.top);
   for (const [i, [selector, a]] of shown.entries()) {
-    if (a.left < 0 || a.top < 0 || a.right > WIDTH || a.bottom > HEIGHT) fail(name, `${selector} leaves the screen`);
+    if (a.left < 0 || a.top < 0 || a.right > width || a.bottom > height) fail(name, `${selector} leaves the screen`);
     for (const [other, b] of shown.slice(i + 1)) {
       if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) {
         fail(name, `${selector} overlaps ${other}`);
@@ -339,11 +343,12 @@ function checkBoxes(name, boxes) {
   }
 }
 
-function checkClearance(name, hour, box) {
+function checkClearance(name, hour, box, { width, height } = SCREEN) {
   const light = lightAt(hour);
-  const [x, y] = [light.x * WIDTH, light.y * HEIGHT];
+  const [x, y] = [light.x * width, light.y * height];
   const distance = Math.hypot(x - Math.min(box.right, Math.max(box.left, x)), y - Math.min(box.bottom, Math.max(box.top, y)));
-  const spare = distance - light.reach * HEIGHT;
+  // In a narrower window the light is sized as on the largest 16:9 screen that fits in it.
+  const spare = distance - light.reach * Math.min(height, (width * 9) / 16);
   if (spare < 0) fail(name, `the light reaches ${Math.ceil(-spare)}px into the clock`);
 }
 
@@ -406,6 +411,28 @@ function checks(address, pairing) {
     const end = await state();
     if (end.side !== "left" || end.opacity !== 1) fail(label, "the text isn't back on the left after 13:00");
   });
+
+  const addLayout = (theme, hour, apps, size = SCREEN) => {
+    const window = size === SCREEN ? "" : `${size.width}x${size.height}`;
+    const name = `${theme} ${clock(hour)}, ${apps} apps${window && ` at ${window}`}`;
+    add(name, async (tab) => {
+      await tab.load(page(theme, apps), { label: name, hour, size });
+      const boxes = await tab.run(measureBoxes);
+      for (const problem of await tab.run(findMissingText, APPS[apps])) fail(name, problem);
+      checkBoxes(name, boxes, size);
+      checkClearance(name, hour, boxes[".clock"], size);
+      if (apps !== "none") {
+        const luminance = await tab.run(luminanceBehindText, boxes, hour, MOMENTS);
+        for (const [selector, value] of Object.entries(luminance)) {
+          if (value > MAX_LUMINANCE) fail(name, `behind ${selector} is too bright (${value.toFixed(2)})`);
+        }
+      }
+      if (folder && apps !== "none") {
+        const suffix = [apps === "two" ? "" : apps, window].map((part) => part && `-${part}`).join("");
+        await tab.screenshot(join(folder, `${theme}-${clock(hour).replace(":", "")}${suffix}.png`));
+      }
+    });
+  };
 
   // Opening an app closes the iris.
   const loadClosing = (tab, label, theme = "hills", extra = {}) =>
@@ -504,24 +531,11 @@ function checks(address, pairing) {
       }
     });
     for (const hour of HOURS) {
-      for (const apps of Object.keys(APPS)) {
-        const name = `${theme} ${clock(hour)}, ${apps} apps`;
-        add(name, async (tab) => {
-          await tab.load(page(theme, apps), { label: name, hour });
-          const boxes = await tab.run(measureBoxes);
-          for (const problem of await tab.run(findMissingText, APPS[apps])) fail(name, problem);
-          checkBoxes(name, boxes);
-          checkClearance(name, hour, boxes[".clock"]);
-          if (apps !== "none") {
-            const luminance = await tab.run(luminanceBehindText, boxes, hour, MOMENTS);
-            for (const [selector, value] of Object.entries(luminance)) {
-              if (value > MAX_LUMINANCE) fail(name, `behind ${selector} is too bright (${value.toFixed(2)})`);
-            }
-          }
-          if (folder && apps !== "none") {
-            await tab.screenshot(join(folder, `${theme}-${clock(hour).replace(":", "")}${apps === "two" ? "" : `-${apps}`}.png`));
-          }
-        });
+      for (const apps of Object.keys(APPS)) addLayout(theme, hour, apps);
+    }
+    for (const size of NARROW_WINDOWS) {
+      for (const hour of NARROW_HOURS) {
+        for (const apps of ["two", "ten"]) addLayout(theme, hour, apps, size);
       }
     }
   }

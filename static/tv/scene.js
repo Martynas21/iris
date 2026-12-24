@@ -263,8 +263,8 @@ function drawSkyLife(view) {
 }
 
 function drawRays(view, pupil) {
-  const { c, height, palette, light, lightX, lightY, elapsed } = view;
-  const span = height * light.reach - pupil;
+  const { c, fitHeight, palette, light, lightX, lightY, elapsed } = view;
+  const span = fitHeight * light.reach - pupil;
   const at = (angle, distance) => [
     lightX + Math.cos(angle) * (pupil + span * distance),
     lightY + Math.sin(angle) * (pupil + span * distance),
@@ -279,7 +279,7 @@ function drawRays(view, pupil) {
     c.globalAlpha = light.strength * (isInner ? 0.6 : 0.16 + 0.3 * fibre.light * (1 - fibre.end * 0.6));
     if (isInner) c.strokeStyle = fibre.hue > 0.5 ? main : deep;
     else c.strokeStyle = fibre.hue > 0.6 ? bright : main;
-    c.lineWidth = (fibre.width * height) / 850;
+    c.lineWidth = (fibre.width * fitHeight) / 850;
     c.beginPath();
     c.moveTo(...at(angle, 0));
     c.quadraticCurveTo(...at(angle + sway, end * 0.6), ...at(angle + sway * 0.3, end));
@@ -325,11 +325,11 @@ function drawRidges(view) {
 
 // Hills under a sun or moon drawn as an iris.
 function drawHills(view) {
-  const { height, palette, light, elapsed } = view;
-  const pupil = height * light.size * (1 + 0.03 * Math.sin(elapsed / 2800));
+  const { fitHeight, palette, light, elapsed } = view;
+  const pupil = fitHeight * light.size * (1 + 0.03 * Math.sin(elapsed / 2800));
   drawBackdrop(view, skyStops(palette, 0.75));
   drawStars(view);
-  drawGlow(view, height * light.reach * 2, light.isSun ? 0.8 : 0.3);
+  drawGlow(view, fitHeight * light.reach * 2, light.isSun ? 0.8 : 0.3);
   drawRays(view, pupil);
   drawLight(view, pupil);
   drawClouds(view);
@@ -381,7 +381,7 @@ function drawHeadlands({ c, width, height, palette }, horizon) {
 
 // Open water that reflects the sun or moon.
 function drawSea(view) {
-  const { c, width, height, palette, light } = view;
+  const { c, width, height, fitHeight, palette, light } = view;
   const horizon = 0.62;
   const [surface, deep] = palette.water.map(channels);
   drawBackdrop(view, [
@@ -396,8 +396,8 @@ function drawSea(view) {
   c.beginPath();
   c.rect(0, 0, width, horizon * height);
   c.clip();
-  drawGlow(view, height * light.reach * 2, light.isSun ? 0.85 : 0.35);
-  drawLight(view, height * light.size * 0.75);
+  drawGlow(view, fitHeight * light.reach * 2, light.isSun ? 0.85 : 0.35);
+  drawLight(view, fitHeight * light.size * 0.75);
   c.restore();
   drawClouds(view);
   drawSkyLife(view);
@@ -430,6 +430,8 @@ export function drawScene(canvas, { theme, hour, elapsed, closing }) {
   const light = lightAt(hour);
   const view = {
     c, width, height, hour, elapsed, light,
+    // The height of the largest 16:9 screen that fits. It sizes the light, as --u in tv.html does the text.
+    fitHeight: Math.min(height, (width * 9) / 16),
     palette: paletteAt(hour),
     lightX: light.x * width,
     lightY: light.y * height,

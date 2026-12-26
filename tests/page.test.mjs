@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { launchChrome } from "./support/chrome.mjs";
 
+const YOUTUBE = "https://www.youtube.com/watch?v=abcdefghijk";
 const NETFLIX = "https://www.netflix.com/browse";
 const OTHER = "https://app.example/";
 const FALLBACK = "On the TV";
@@ -19,7 +20,11 @@ let tab;
 let html = "";
 
 const act = (action, argument) => tab.evaluate(`(${PAGE})(${JSON.stringify({ action, argument })})`);
-const read = (audio = null) => act("read", audio);
+async function read(audio = null) {
+  const page = await act("read", audio);
+  checkShape(page);
+  return page;
+}
 const titles = (page) => page.rows.flatMap((row) => row.cards.map((card) => card.title));
 const clicked = () => tab.evaluate("window.clicked");
 
@@ -29,6 +34,32 @@ async function open(url, body) {
   await tab.command("Page.navigate", { url });
   const isLoaded = await tab.waitFor((url) => location.href === url && document.readyState === "complete", 5000, url);
   assert.ok(isLoaded, `${url} didn't load`);
+}
+
+// Iris rejects a whole page if anything in it is missing or has another type than in src/protocol.rs.
+const ACTION = { id: "string", title: "string" };
+const MENU = { title: "string", options: [{ ...ACTION, on: "boolean" }] };
+const CARD = { ...ACTION, detail: "string", image: "string" };
+const DETAILS = { title: "string", image: "string", synopsis: "string", actions: [ACTION], menus: [MENU] };
+const PLAYER = {
+  title: "string", subtitle: "string", image: "string", position: "number", duration: "number", paused: "boolean",
+  seekable: "boolean", level: "number", muted: "boolean", actions: [ACTION], menus: [MENU],
+};
+const SHAPE = { url: "string", searchable: "boolean", sections: [ACTION], rows: [{ title: "string", strip: "boolean", cards: [CARD] }] };
+
+function checkShape(value, shape, path = "page") {
+  if (!shape) {
+    checkShape(value, SHAPE);
+    if (value.details !== null) checkShape(value.details, DETAILS, "page.details");
+    if (value.player !== null) checkShape(value.player, PLAYER, "page.player");
+  } else if (Array.isArray(shape)) {
+    assert.ok(Array.isArray(value), `${path} isn't a list`);
+    value.forEach((item, index) => checkShape(item, shape[0], `${path}[${index}]`));
+  } else if (typeof shape === "object") {
+    for (const [name, inner] of Object.entries(shape)) checkShape(value?.[name], inner, `${path}.${name}`);
+  } else {
+    assert.equal(typeof value, shape, path);
+  }
 }
 
 // Reads the page as often as a phone would, until it has had time to settle.
@@ -197,4 +228,216 @@ test("a long page can be scrolled to reach the rest", async () => {
   await select(page, "Scroll down");
   assert.ok(await tab.waitFor(() => innerHeight + scrollY >= document.documentElement.scrollHeight - 1, 3000));
   assert.deepEqual(titles(await read()), ["Bottom", "Scroll up"]);
+});
+
+// A video, and a stand-in for YouTube's own player around it, which keeps what it's told in `window.calls`.
+const YOUTUBE_PLAYER = `
+  <style>#movie_player, video { display: block; width: 100vw; height: 90vh }</style>
+  <div id="movie_player"><video></video></div>
+  <ytd-video-owner-renderer><a href="/@maker">Maker</a></ytd-video-owner-renderer>`;
+const START_YOUTUBE_PLAYER = `
+  window.calls = [];
+  Object.defineProperty(document.querySelector("video"), "duration", { value: 100 });
+  const state = { volume: 30, muted: false, rate: 1, subtitles: false, track: undefined };
+  const tracks = [{ vss_id: ".en", displayName: "English" }, { vss_id: "a.lt", displayName: "Lithuanian (auto)" }];
+  Object.assign(document.querySelector("#movie_player"), {
+    getVideoData: () => ({ title: "A video", author: "Maker", isLive: false, video_id: "abcdefghijk" }),
+    getDuration: () => 100,
+    getVolume: () => state.volume,
+    setVolume: (level) => { state.volume = level; },
+    isMuted: () => state.muted,
+    mute: () => { state.muted = true; },
+    unMute: () => { state.muted = false; },
+    getPlaybackRate: () => state.rate,
+    setPlaybackRate: (rate) => { state.rate = rate; },
+    getAvailablePlaybackRates: () => [1, 1.5, 2],
+    getOption: (module, name) => (name === "tracklist" ? tracks : state.track),
+    setOption: (module, name, track) => { state.track = track; },
+    isSubtitlesOn: () => state.subtitles,
+    toggleSubtitles: () => { state.subtitles = !state.subtitles; },
+    toggleSubtitlesOn: () => { state.subtitles = true; },
+    playVideo: () => window.calls.push("play"),
+    pauseVideo: () => window.calls.push("pause"),
+    seekTo: (seconds) => window.calls.push(["seek", seconds]),
+    nextVideo: () => window.calls.push("next"),
+  });`;
+
+const calls = () => tab.evaluate("window.calls.splice(0)");
+const chosen = (page, title) => page.player.menus.find((menu) => menu.title === title).options.filter(({ on }) => on).map(({ title }) => title);
+
+async function openYouTube() {
+  await open(YOUTUBE, YOUTUBE_PLAYER);
+  await tab.evaluate(`{ ${START_YOUTUBE_PLAYER} }`);
+}
+
+test("YouTube's player can be read and controlled", async () => {
+  await openYouTube();
+  const { player } = await read();
+  assert.equal(player.title, "A video");
+  assert.equal(player.subtitle, "Maker");
+  assert.equal(player.level, 30);
+  assert.deepEqual(player.actions.map(({ id }) => id), ["next", "channel", "fill"]);
+  assert.deepEqual(await act("toggle"), { done: "playing" });
+  await act("seek", 40.5);
+  await act("seek", 1000);
+  await act("skip", -10);
+  await act("select", "next");
+  assert.deepEqual(await calls(), ["play", ["seek", 40.5], ["seek", 100], ["seek", 0], "next"]);
+  assert.deepEqual(await act("select", "channel"), { navigate: "https://www.youtube.com/@maker" });
+});
+
+test("YouTube's subtitles and speed can be chosen", async () => {
+  await openYouTube();
+  let page = await read();
+  assert.deepEqual([chosen(page, "Subtitles"), chosen(page, "Speed")], [["Off"], ["1×"]]);
+  await act("select", "captions:a.lt");
+  await act("select", "speed:1.5");
+  page = await read();
+  assert.deepEqual([chosen(page, "Subtitles"), chosen(page, "Speed")], [["Lithuanian (auto)"], ["1.5×"]]);
+  await act("select", "captions:");
+  assert.deepEqual(chosen(await read(), "Subtitles"), ["Off"]);
+});
+
+test("YouTube's ads can only be skipped with their button", async () => {
+  await openYouTube();
+  await tab.evaluate(`{
+    document.querySelector("#movie_player").classList.add("ad-showing");
+    document.body.insertAdjacentHTML("beforeend", '<button class="ytp-skip-ad-button" style="position:fixed;left:100px;top:200px;width:80px;height:40px">Skip</button>');
+  }`);
+  const { player } = await read();
+  assert.equal(player.subtitle, "Ad");
+  assert.equal(player.seekable, false);
+  assert.equal(player.actions[0].id, "skip_ad");
+  assert.deepEqual(await act("skip", 10), { done: "no_video" });
+  assert.deepEqual(await act("select", "skip_ad"), { click: { x: 140, y: 220 } });
+});
+
+test("a YouTube video fills the screen until it's told not to or left", async () => {
+  await openYouTube();
+  const fills = () => tab.evaluate(`document.documentElement.classList.contains("iris-fill")`);
+  await act("point", { x: 0, y: 0 });
+  assert.equal(await fills(), false);
+  await read();
+  assert.equal(await fills(), true);
+  await act("select", "fill");
+  assert.equal((await read()).player.actions.at(-1).title, "Fill the screen");
+  assert.equal(await fills(), false);
+  await act("select", "fill");
+  await read();
+  await tab.evaluate(`history.pushState(null, "", "/feed/history")`);
+  await read();
+  assert.equal(await fills(), false);
+});
+
+test("the remembered volume reaches YouTube's player even if it starts after the video", async () => {
+  await open(YOUTUBE, YOUTUBE_PLAYER);
+  const audio = { level: 80, muted: true };
+  assert.equal((await read(audio)).player.level, 80);
+  await tab.evaluate(`{ ${START_YOUTUBE_PLAYER} }`);
+  await read(audio);
+  assert.deepEqual(await act("get_audio"), audio);
+  // From then on the volume is the user's to change.
+  await act("set_audio", { level: 20, muted: false });
+  await read(audio);
+  assert.deepEqual(await act("get_audio"), { level: 20, muted: false });
+});
+
+test("the remembered volume carries over to the next video on the same page", async () => {
+  await open("https://www.netflix.com/watch/1", `<video style="width:100vw;height:100vh"></video>`);
+  const audio = { level: 40, muted: false };
+  await read(audio);
+  assert.deepEqual(await act("get_audio"), audio);
+  await tab.evaluate(`document.querySelector("video").replaceWith(document.querySelector("video").cloneNode())`);
+  assert.equal((await act("get_audio")).level, 100);
+  assert.equal((await read(audio)).player.level, 40);
+});
+
+test("a page without a video has no player", async () => {
+  await open(OTHER, "<p>Text</p>");
+  assert.equal((await read()).player, null);
+  assert.equal(await act("get_audio"), null);
+  for (const [action, argument] of [["toggle"], ["seek", 1], ["skip", 1]]) assert.deepEqual(await act(action, argument), { done: "no_video" });
+});
+
+test("Netflix's player can be read and controlled", async () => {
+  await open("https://www.netflix.com/watch/1", `
+    <video style="width:100vw;height:90vh"></video>
+    <div data-uia="video-title"><h4>A series</h4><div>S1:E2</div><div>The episode</div></div>
+    <button data-uia="player-skip-intro" onclick="window.clicked = 'intro'">Skip Intro</button>
+    <button data-uia="something-else">Other</button>`);
+  await tab.evaluate(`{
+    window.calls = [];
+    const tracks = [{ trackId: "T:1", displayName: "Off" }, { trackId: "T:2", displayName: "English" }];
+    let track = tracks[0];
+    const player = {
+      getCurrentTime: () => 5000, getDuration: () => 60000,
+      getTimedTextTrackList: () => tracks, getTimedTextTrack: () => track, setTimedTextTrack: (next) => { track = next; },
+      getAudioTrackList: () => [tracks[1]], getAudioTrack: () => tracks[1],
+      play: () => window.calls.push("play"), seek: (ms) => window.calls.push(ms),
+    };
+    const videoPlayer = { getAllPlayerSessionIds: () => ["motion-1", "watch-1"], getVideoPlayerBySessionId: (id) => id === "watch-1" && player };
+    window.netflix = { appContext: { state: { playerApp: { getAPI: () => ({ videoPlayer }) } } } };
+  }`);
+  const page = await read();
+  assert.equal(page.player.title, "A series");
+  assert.equal(page.player.position, 5);
+  assert.deepEqual(page.player.actions, [{ id: "player:Skip intro", title: "Skip intro" }]);
+  // There's nothing to choose with only one audio track.
+  assert.deepEqual(page.player.menus.map(({ title }) => title), ["Subtitles"]);
+  await act("skip", 10);
+  await act("skip", 100);
+  assert.deepEqual(await calls(), [15000, 60000]);
+  await act("select", "subtitles:T:2");
+  assert.deepEqual(chosen(await read(), "Subtitles"), ["English"]);
+  await act("select", "player:Skip intro");
+  assert.equal(await clicked(), "intro");
+});
+
+test("Netflix's details show the film, its episodes and what's similar", async () => {
+  await open("https://www.netflix.com/browse?jbv=1", `${CATALOGUE}
+    <div data-uia="DETAIL_MODAL" style="position:fixed;inset:50px;background:#fff">
+      <button data-uia="play-button">Play</button>
+      <button data-uia="add-to-my-list" onclick="window.clicked = 'list'">+</button>
+      <button data-uia="previewModal-closebtn">×</button>
+      <p data-uia="preview-modal-synopsis"> Things happen. </p>
+      <div data-uia="episode-selector"><button data-uia="dropdown-toggle">Season 1</button>
+        <button data-uia="dropdown-menu-item">Season 1</button><button data-uia="dropdown-menu-item">Season 2</button></div>
+      <div class="episode-item" aria-label="Pilot"><span class="duration">42m</span></div>
+      <div data-uia="titleCard--container" aria-label="Alike">Alike</div>
+    </div>`);
+  const { details, rows } = await settle();
+  assert.equal(details.title, "First film");
+  assert.equal(details.synopsis, "Things happen.");
+  assert.deepEqual(details.actions.map(({ title }) => title), ["Play", "Add to My List", "Season 1", "Close"]);
+  assert.deepEqual(details.menus[0].options.map(({ title }) => title), ["Season 1", "Season 2"]);
+  assert.deepEqual(rows.map(({ title, cards }) => [title, cards[0].title, cards[0].detail]), [["Episodes", "Pilot", "42m"], ["More like this", "Alike", ""]]);
+  assert.deepEqual(await act("select", "list"), { done: "opened" });
+  assert.equal(await clicked(), "list");
+});
+
+test("YouTube's videos and shorts are listed apart", async () => {
+  const video = (href, title) => `<div><a href="${href}" style="display:block;width:200px;height:100px">3:21</a><h3>${title}</h3><span>Maker</span></div>`;
+  await open("https://www.youtube.com/", video("/watch?v=abcdefghijk", "A video") + video("/shorts/ABCDEFGHIJK", "A short"));
+  const { rows } = await read();
+  assert.deepEqual(rows.map(({ title, strip, cards }) => [title, strip, cards[0].title]), [["", false, "A video"], ["Shorts", true, "A short"]]);
+  assert.equal(rows[0].cards[0].detail, "Maker · 3:21");
+  assert.equal(rows[0].cards[0].image, "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg");
+  assert.deepEqual(await act("select", rows[0].cards[0].id), { done: "opened" });
+});
+
+test("sections and searches lead to the site's own pages", async () => {
+  await open(NETFLIX, CATALOGUE);
+  assert.deepEqual(await act("select", "section:films"), { navigate: "https://www.netflix.com/browse/genre/34399" });
+  assert.deepEqual(await act("search", "a & b"), { navigate: "https://www.netflix.com/search?q=a%20%26%20b" });
+  assert.deepEqual(await act("select", "title:0:99"), { done: "no_card" });
+  await open(OTHER, "");
+  assert.deepEqual(await act("search", "a"), { done: "no_card" });
+});
+
+test("the pointer starts in the middle and stays on the screen", async () => {
+  await open(OTHER, "<p>Text</p>");
+  assert.deepEqual(await act("tap"), { click: { x: 640, y: 360 } });
+  assert.deepEqual(await act("point", { x: 0.1, y: -0.1 }), { move_to: { x: 768, y: 232 } });
+  assert.deepEqual(await act("point", { x: 5, y: 5 }), { move_to: { x: 1279, y: 719 } });
+  assert.deepEqual(await act("wheel", 0.5), { wheel: { x: 1279, y: 719, by: 360 } });
 });

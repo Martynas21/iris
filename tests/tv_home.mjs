@@ -1,16 +1,15 @@
 // Opens the TV home page in a real browser and checks how it looks and moves.
 // Usage: node tests/tv_home.mjs [folder for screenshots]
 
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { lightAt } from "../static/tv/day.js";
+import { launchChrome } from "./support/chrome.mjs";
+import { assetType, readAsset, renderTemplate } from "./support/template.mjs";
 
-const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const TABS = 6;
 const TIME_LIMIT = 120_000;
 const WIDTH = 1920;
@@ -40,7 +39,6 @@ const PAIRING = {
 };
 
 const folder = process.argv[2];
-const root = new URL("../", import.meta.url);
 const failures = [];
 const fail = (name, message) => failures.push(`${name}: ${message}`);
 const clock = (hour) => {
@@ -48,22 +46,7 @@ const clock = (hour) => {
   return [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, "0")).join(":");
 };
 
-function fillTemplate(template, { theme, names, locale }) {
-  const html = template
-    .replaceAll("{{ theme }}", theme)
-    .replace(/{% if let Some\(locale\) = locale %}(.*?){% endif %}/gs, (_, attribute) =>
-      locale ? attribute.replaceAll("{{ locale }}", locale) : "",
-    )
-    .replace(/{% for tile in tiles %}(.*?){% endfor %}/gs, (_, row) =>
-      names.map((name) => row.replaceAll("{{ tile.name }}", name)).join(""),
-    );
-  const left = html.match(/{[%{].*/);
-  if (left) throw new Error(`this check can't fill in ${left[0]} in templates/tv.html`);
-  return html;
-}
-
 async function startServer() {
-  const template = await readFile(new URL("templates/tv.html", root), "utf8");
   const pairing = { current: PAIRING };
   const server = createServer(async (request, response) => {
     const { pathname, searchParams } = new URL(request.url, "http://localhost");
@@ -71,7 +54,7 @@ async function startServer() {
     try {
       if (pathname === "/tv") {
         const [theme, apps, locale] = ["theme", "apps", "locale"].map((name) => searchParams.get(name));
-        send("text/html; charset=utf-8", fillTemplate(template, { theme, names: APPS[apps], locale }));
+        send("text/html; charset=utf-8", await renderTemplate("tv.html", { theme, tiles: APPS[apps], locale }));
       } else if (pathname === "/tv/pairing") {
         // Only the pairing check's own page sees the code change.
         const own = request.headers.referer?.includes("pairing=changes");
@@ -79,7 +62,7 @@ async function startServer() {
       } else if (pathname === "/away") {
         send("text/html", "<!doctype html><link rel=icon href=data:,><title>Away</title>");
       } else if (/^\/tv\/\w+\.js$/.test(pathname)) {
-        send("text/javascript", await readFile(new URL(`static${pathname}`, root)));
+        send(assetType(pathname), await readAsset(pathname));
       } else {
         response.writeHead(404).end();
       }
@@ -91,57 +74,6 @@ async function startServer() {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return { server, pairing, address: `http://127.0.0.1:${server.address().port}` };
-}
-
-async function startChrome(profile) {
-  const chrome = spawn(CHROME, [
-    "--headless=new",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${profile}`,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-background-timer-throttling",
-    "--disable-backgrounding-occluded-windows",
-    "--disable-renderer-backgrounding",
-    "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
-  const address = await new Promise((resolve, reject) => {
-    let output = "";
-    chrome.on("error", reject);
-    chrome.on("exit", (code) => reject(new Error(`Chrome stopped (${code}): ${output}`)));
-    chrome.stderr.on("data", (data) => {
-      output += data;
-      const match = output.match(/DevTools listening on (\S+)/);
-      if (match) resolve(match[1]);
-    });
-  });
-  return { chrome, address };
-}
-
-async function connect(address) {
-  const socket = new WebSocket(address);
-  await once(socket, "open");
-  const waiting = new Map();
-  const listeners = new Map();
-  let lastId = 0;
-  const closed = new Error("the connection to Chrome is closed");
-  socket.addEventListener("message", ({ data }) => {
-    const { id, result, error, method, params, sessionId } = JSON.parse(data);
-    if (!id) return listeners.get(sessionId)?.(method, params);
-    const { resolve, reject } = waiting.get(id);
-    waiting.delete(id);
-    error ? reject(new Error(error.message)) : resolve(result);
-  });
-  socket.addEventListener("close", () => {
-    for (const { reject } of waiting.values()) reject(closed);
-  });
-  const send = (method, params = {}, sessionId) =>
-    new Promise((resolve, reject) => {
-      if (socket.readyState !== WebSocket.OPEN) return reject(closed);
-      waiting.set(++lastId, { resolve, reject });
-      socket.send(JSON.stringify({ id: lastId, method, params, sessionId }));
-    });
-  return { send, listeners, close: () => socket.close() };
 }
 
 // These run inside the page.
@@ -261,15 +193,11 @@ function isBlack() {
   return data.every((value, i) => i % 4 === 3 || value === 0);
 }
 
-async function openTab({ send, listeners }) {
-  // A context of its own gives each tab its own process, so the locale can differ.
-  const { browserContextId } = await send("Target.createBrowserContext");
-  const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId });
-  const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-  const command = (method, params) => send(method, params, sessionId);
+// Opens a tab that reports whatever goes wrong inside its pages.
+async function openPage(chrome) {
   let name = "tab";
   let dateScript;
-  listeners.set(sessionId, (method, params) => {
+  const { command, run, waitFor, resize } = await chrome.openTab((method, params) => {
     if (method === "Runtime.exceptionThrown") {
       fail(name, params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
     }
@@ -281,24 +209,6 @@ async function openTab({ send, listeners }) {
     }
   });
   await Promise.all(["Page", "Runtime", "Log"].map((domain) => command(`${domain}.enable`)));
-  const resize = (size) => command("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1, mobile: false });
-  const run = async (fn, ...args) => {
-    const { result, exceptionDetails } = await command("Runtime.evaluate", {
-      expression: `(${fn})(...${JSON.stringify(args)})`,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-    return result.value;
-  };
-  const waitFor = async (fn, limit, ...args) => {
-    const end = performance.now() + limit;
-    while (!(await run(fn, ...args))) {
-      if (performance.now() > end) return false;
-      await sleep(20);
-    }
-    return true;
-  };
   return {
     run,
     waitFor,
@@ -593,33 +503,25 @@ function checks(address, pairing) {
 
 async function runChecks(signal) {
   const started = performance.now();
-  const profile = await mkdtemp(join(tmpdir(), "iris-tv-home-"));
-  let site, browser, connection;
+  let site, chrome;
   try {
     if (folder) await mkdir(folder, { recursive: true });
     site = await startServer();
-    browser = await startChrome(profile);
-    connection = await connect(browser.address);
-    signal.addEventListener("abort", () => connection.close());
+    chrome = await launchChrome();
+    signal.addEventListener("abort", () => chrome.disconnect());
     const waiting = checks(site.address, site.pairing);
     const total = waiting.length;
     await Promise.all(Array.from({ length: TABS }, async () => {
-      const tab = await openTab(connection);
+      const tab = await openPage(chrome);
       for (let next; (next = waiting.shift()) && !signal.aborted; ) {
         await next.check(tab).catch((error) => fail(next.name, error.message));
       }
     }));
     console.log(`${total} checks in ${Math.round((performance.now() - started) / 1000)}s, ${failures.length} failures`);
   } finally {
-    connection?.close();
+    await chrome?.close();
     site?.server.closeAllConnections();
     site?.server.close();
-    if (browser && browser.chrome.exitCode === null) {
-      const stopped = once(browser.chrome, "exit");
-      browser.chrome.kill();
-      await stopped;
-    }
-    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 

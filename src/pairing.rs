@@ -13,7 +13,6 @@ use sha2::{Digest, Sha256};
 use crate::platform;
 
 const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
-const SHOW_TIME: Duration = Duration::from_secs(10 * 60);
 const LOCK_TIME: Duration = Duration::from_secs(60);
 const MAX_WRONG_CODES: u32 = 5;
 
@@ -51,7 +50,6 @@ impl Code {
 struct State {
     code: Code,
     locked_until: Option<Instant>,
-    shown_until: Option<Instant>,
     devices: Vec<Device>,
 }
 
@@ -90,7 +88,6 @@ impl Pairing {
             state: Mutex::new(State {
                 code: Code::new(Instant::now()),
                 locked_until: None,
-                shown_until: None,
                 devices: file.devices,
             }),
         })
@@ -100,18 +97,6 @@ impl Pairing {
         let mut state = self.state.lock().unwrap();
         state.refresh_code(now);
         state.code.text.clone()
-    }
-
-    pub fn show(&self, now: Instant) {
-        self.state.lock().unwrap().shown_until = Some(now + SHOW_TIME);
-    }
-
-    pub fn visible_code(&self, now: Instant) -> Option<String> {
-        let visible = {
-            let state = self.state.lock().unwrap();
-            state.devices.is_empty() || state.shown_until.is_some_and(|until| now < until)
-        };
-        visible.then(|| self.code(now))
     }
 
     pub fn pair(&self, code: &str, name: &str, now: Instant) -> Result<String, PairError> {
@@ -141,7 +126,6 @@ impl Pairing {
         self.save(&file).map_err(PairError::Storage)?;
         state.devices = file.devices;
         state.code = Code::new(now);
-        state.shown_until = None;
         Ok(token)
     }
 
@@ -195,29 +179,6 @@ mod tests {
         assert!(pairing.is_paired(&token));
         assert!(!pairing.is_paired("made up"));
         assert_ne!(pairing.code(now), code);
-    }
-
-    #[test]
-    fn the_code_is_hidden_once_a_phone_is_paired_until_asked_for() {
-        let folder = TempDir::new().unwrap();
-        let pairing = pairing(&folder);
-        let now = Instant::now();
-        let code = pairing.visible_code(now).unwrap();
-        pairing.pair(&code, "First", now).unwrap();
-        assert_eq!(pairing.visible_code(now), None);
-
-        pairing.show(now);
-        assert!(
-            pairing
-                .visible_code(now + SHOW_TIME - Duration::from_secs(1))
-                .is_some()
-        );
-        assert_eq!(pairing.visible_code(now + SHOW_TIME), None);
-
-        pairing.show(now);
-        let code = pairing.visible_code(now).unwrap();
-        pairing.pair(&code, "Second", now).unwrap();
-        assert_eq!(pairing.visible_code(now), None);
     }
 
     #[test]

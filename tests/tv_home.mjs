@@ -73,7 +73,7 @@ async function startServer() {
         const [theme, apps, locale] = ["theme", "apps", "locale"].map((name) => searchParams.get(name));
         send("text/html; charset=utf-8", fillTemplate(template, { theme, names: APPS[apps], locale }));
       } else if (pathname === "/tv/pairing") {
-        // Only the pairing check's own page sees the code go away.
+        // Only the pairing check's own page sees the code change.
         const own = request.headers.referer?.includes("pairing=changes");
         send("application/json", JSON.stringify(own ? pairing.current : PAIRING));
       } else if (pathname === "/away") {
@@ -373,10 +373,6 @@ function checks(address, pairing) {
     pairing.current = { ...PAIRING, code: "135790" };
     if (!(await tab.waitFor(() => document.querySelector("#code").textContent === "135790", 2500))) {
       fail("pairing", "a new code doesn't appear");
-    }
-    pairing.current = null;
-    if (!(await tab.waitFor(() => getComputedStyle(document.querySelector(".pair")).display === "none", 2500))) {
-      fail("pairing", "the code is still shown after pairing");
     }
     if (!(await tab.run(() => globalThis.sameLoad))) fail("pairing", "the page reloaded");
   });

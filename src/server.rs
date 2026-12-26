@@ -153,18 +153,16 @@ async fn tv_pairing(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<Connection>,
     headers: HeaderMap,
-) -> Result<Json<Option<VisibleCode>>, Rejection> {
+) -> Result<Json<VisibleCode>, Rejection> {
     if !is_this_computer(&state, connection, &headers) {
         return Err(NOT_ALLOWED);
     }
-    let visible = state.pairing.visible_code(Instant::now()).map(|code| {
-        let qr = state
-            .remote_urls()
-            .last()
-            .and_then(|url| qr_svg(url, &code));
-        VisibleCode { code, qr }
-    });
-    Ok(Json(visible))
+    let code = state.pairing.code(Instant::now());
+    let qr = state
+        .remote_urls()
+        .last()
+        .and_then(|url| qr_svg(url, &code));
+    Ok(Json(VisibleCode { code, qr }))
 }
 
 async fn rc(
@@ -278,7 +276,7 @@ async fn command(
         TvCommand::VolumeDown => session.change_volume(VolumeChange::Down).await,
         TvCommand::Mute => session.change_volume(VolumeChange::ToggleMute).await,
         TvCommand::Back => session.back().await,
-        TvCommand::ShowPairing => show_pairing(&state, session).await,
+        TvCommand::ShowPairing => show_pairing(session).await,
         TvCommand::Select { card } => session.act("select", &card).await,
         TvCommand::ScrollTo { card } => session.act("scroll", &card).await,
         TvCommand::Search { query } => session.act("search", &query).await,
@@ -303,8 +301,7 @@ async fn command(
         .map_err(|error| (StatusCode::BAD_GATEWAY, format!("{error:#}")))
 }
 
-async fn show_pairing(state: &AppState, session: &Session) -> anyhow::Result<Outcome> {
-    state.pairing.show(Instant::now());
+async fn show_pairing(session: &Session) -> anyhow::Result<Outcome> {
     session.home().await?;
     Ok(Outcome {
         status: Status::PairingShown,
@@ -474,20 +471,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_tv_can_read_the_code_and_qr() {
+    async fn the_tv_can_read_the_code_and_qr_however_many_phones_are_paired() {
         let iris = Iris::new();
-        let code = iris.state.pairing.code(Instant::now());
-        let body = text(iris.get(MAC, "127.0.0.1:7777", "/tv/pairing").await).await;
-        assert!(body.contains(&code));
-        assert!(body.contains("<svg"));
-        assert!(!body.contains(":7777/rc"));
-
-        iris.state
-            .pairing
-            .pair(&code, "Phone", Instant::now())
-            .unwrap();
-        let body = text(iris.get(MAC, "127.0.0.1:7777", "/tv/pairing").await).await;
-        assert_eq!(body, "null");
+        for name in ["First", "Second", "Third"] {
+            let code = iris.state.pairing.code(Instant::now());
+            let body = text(iris.get(MAC, "127.0.0.1:7777", "/tv/pairing").await).await;
+            assert!(body.contains(&code));
+            assert!(body.contains("<svg"));
+            assert!(!body.contains(":7777/rc"));
+            iris.state
+                .pairing
+                .pair(&code, name, Instant::now())
+                .unwrap();
+        }
     }
 
     #[tokio::test]
@@ -519,17 +515,10 @@ mod tests {
     #[tokio::test]
     async fn asking_for_the_code_needs_a_running_tv() {
         let iris = Iris::new();
-        let code = iris.state.pairing.code(Instant::now());
-        iris.state
-            .pairing
-            .pair(&code, "Phone", Instant::now())
-            .unwrap();
         let headers = [(header::HOST, "localhost:7777")];
         let body = r#"{"command":"show_pairing"}"#.to_owned();
         let response = iris.post(MAC, "/api/command", &headers, body).await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = text(iris.get(MAC, "localhost:7777", "/tv/pairing").await).await;
-        assert_eq!(body, "null");
     }
 
     #[tokio::test]

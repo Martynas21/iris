@@ -127,14 +127,13 @@ addEventListener("pageshow", ({ persisted }) => {
   if (persisted) reopen();
 });
 
-let shownCode;
+let shown = {};
 async function updatePairing() {
   try {
     const response = await fetch("/tv/pairing");
     if (!response.ok) return;
     const visible = await response.json();
-    pair.hidden = !visible;
-    if (!visible || visible.code === shownCode) return;
+    if (visible.code === shown.code && visible.qr === shown.qr) return;
     prompt.textContent = visible.qr ? "Scan to pair, or enter code" : "Pairing code";
     // The gap between the halves is only visual: phones accept just the digits.
     code.replaceChildren(
@@ -146,7 +145,8 @@ async function updatePairing() {
     );
     qr.hidden = !visible.qr;
     qr.innerHTML = visible.qr ?? "";
-    shownCode = visible.code;
+    pair.hidden = false;
+    shown = visible;
   } catch {
     // Iris may be restarting: keep what's shown and ask again.
   }

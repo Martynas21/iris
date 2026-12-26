@@ -2,7 +2,7 @@
 
 import { readPage, send } from "./api.js";
 import { onSeek, showPlayer } from "./player.js";
-import { onTap, sendMoves } from "./touchpad.js";
+import { onTap, sendAfterMoves, sendMoves } from "./touchpad.js";
 import { choice, find, forgetAll, forgetMenus, show, showActions, showImage, showMenus, showRows } from "./view.js";
 
 const status = find("#status");
@@ -24,15 +24,21 @@ const labels = {
 };
 const describe = (status) => labels[status] ?? `Volume ${status.volume}%`;
 
-async function run(command) {
+async function run(command, sendCommand = send) {
   try {
-    const response = await send(command);
+    const response = await sendCommand(command);
     if (!response) return;
-    if (response.ok) say(describe((await response.json()).status));
-    else say(await response.text(), 5000);
-    if (command.command === "select") forgetMenus();
+    if (response.ok) {
+      const { status } = await response.json();
+      if (status === "no_card") forgetMenus();
+      say(describe(status));
+    } else {
+      forgetMenus();
+      say(await response.text(), 5000);
+    }
     await refresh();
   } catch {
+    forgetMenus();
     say("Iris isn't running", 5000);
   }
 }
@@ -54,14 +60,16 @@ find("#search").addEventListener("submit", (event) => {
 });
 
 onSeek((seconds) => run({ command: "seek", seconds }));
-onTap(send, () => run({ command: "tap" }));
+onTap(() => run({ command: "tap" }, sendAfterMoves));
 
 // A page can fail to answer while it loads, so the tiles only return once it keeps failing.
 const MAX_FAILURES = 3;
+const PLACE_MS = 5000;
 // How far each page was scrolled.
 const places = new Map();
-// Where to scroll to, once there are enough rows.
+// Where to scroll to once there are enough rows, and when to give up on that.
 let place;
+let placeUntil = 0;
 let page = "";
 let reads = 0;
 let failures = 0;
@@ -94,6 +102,7 @@ async function refresh() {
     }
     page = url;
     place = places.get(url) ?? 0;
+    placeUntil = performance.now() + PLACE_MS;
     scrolledByHand = false;
     sentCard = "";
     forgetAll();
@@ -124,8 +133,8 @@ async function refresh() {
     show("detailMenus", details.menus, (menus) => showMenus(box, menus));
   }
   if (place !== undefined) {
-    if (!scrolledByHand) scrollTo(0, place);
-    if (scrolledByHand || Math.abs(scrollY - place) < 2) place = undefined;
+    scrollTo(0, place);
+    if (Math.abs(scrollY - place) < 2 || performance.now() > placeUntil) place = undefined;
   }
 }
 
@@ -151,9 +160,13 @@ async function repeat(task, delay) {
   try { await task(); } catch {}
   setTimeout(repeat, delay, task, delay);
 }
+// Whoever uses the page decides where it's scrolled from then on.
+for (const name of ["keydown", "pointerdown", "wheel"]) {
+  addEventListener(name, () => { place = undefined; }, { passive: true });
+}
 for (const name of ["touchmove", "wheel"]) {
   addEventListener(name, () => { scrolledByHand = true; }, { passive: true });
 }
 repeat(refresh, 1000);
 repeat(follow, 250);
-repeat(() => sendMoves(send), 30);
+repeat(sendMoves, 30);

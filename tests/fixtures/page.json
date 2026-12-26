@@ -1,0 +1,29 @@
+{
+  "home": false,
+  "url": "https://films.example/watch",
+  "searchable": true,
+  "sections": [{ "id": "section:series", "title": "Series" }],
+  "rows": [
+    { "title": "Popular", "strip": true, "cards": [{ "id": "film:1", "title": "A film", "detail": "2024", "image": "" }] }
+  ],
+  "details": {
+    "title": "A film",
+    "image": "",
+    "synopsis": "Things happen.",
+    "actions": [{ "id": "play", "title": "Play" }],
+    "menus": [{ "title": "Season", "options": [{ "id": "season:1", "title": "Season 1", "on": true }] }]
+  },
+  "player": {
+    "title": "A film",
+    "subtitle": "Its maker",
+    "image": "",
+    "position": 65.5,
+    "duration": 3725.5,
+    "paused": false,
+    "seekable": true,
+    "level": 50,
+    "muted": false,
+    "actions": [{ "id": "next", "title": "Next video" }],
+    "menus": [{ "title": "Subtitles", "options": [{ "id": "captions:", "title": "Off", "on": true }] }]
+  }
+}

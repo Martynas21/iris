@@ -33,3 +33,4 @@ jobs:
         with:
           node-version: 24
       - run: node --test "tests/*.test.mjs"
+      - run: node tests/tv_home.mjs

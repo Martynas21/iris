@@ -46,6 +46,16 @@ let address;
 // What the made-up Iris does. Each test starts with a fresh one.
 let iris;
 
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Waits for something to happen in the made-up Iris.
+async function until(isTrue) {
+  const end = performance.now() + 10_000;
+  while (!isTrue()) {
+    assert.ok(performance.now() < end, `never happened: ${isTrue}`);
+    await pause(20);
+  }
+}
+
 const json = (value, status = 200) => ({ status, body: JSON.stringify(value) });
 
 before(async () => {
@@ -85,7 +95,10 @@ beforeEach(() => {
 });
 
 // An open remote would keep asking for the page during the next test.
-afterEach(() => tab.close());
+afterEach(async () => {
+  await tab?.close();
+  tab = undefined;
+});
 
 // Opens the remote in a tab like a phone's, while the TV shows a page.
 async function open(page) {
@@ -98,7 +111,7 @@ async function open(page) {
 }
 
 async function see(fn, ...args) {
-  assert.ok(await tab.waitFor(fn, 3000, ...args), `never happened: ${fn} ${JSON.stringify(args)}`);
+  assert.ok(await tab.waitFor(fn, 10_000, ...args), `never happened: ${fn} ${JSON.stringify(args)}`);
 }
 
 const press = (selector) => tab.run((selector) => document.querySelector(selector).click(), selector);
@@ -111,7 +124,7 @@ const hasText = (selector, text) => document.querySelector(selector)?.textConten
 // Commands from scrolling are sent in between others.
 async function sent(count = 1) {
   const wanted = () => iris.commands.filter(({ command }) => command !== "scroll_to");
-  for (let tries = 0; tries < 150 && wanted().length < count; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => wanted().length >= count);
   return wanted();
 }
 
@@ -210,6 +223,23 @@ test("the slider moves again after it's put back where it was", async () => {
   await see(hasText, "#times span", "1:10");
 });
 
+test("a new drag isn't disturbed by the seek before it", async () => {
+  await open(WATCH);
+  let release;
+  iris.command = () => new Promise((resolve) => { release = () => resolve(json({ status: "done" })); });
+  const move = (type, value) => tab.run((type, value) => {
+    const slider = document.querySelector("#position");
+    slider.value = value;
+    slider.dispatchEvent(new Event(type, { bubbles: true }));
+  }, type, value);
+  await move("change", 600);
+  await until(() => release);
+  await move("input", 1200);
+  release();
+  await pause(1500);
+  assert.equal(await text("#times span"), "20:00");
+});
+
 test("a menu goes back to what the TV uses if a choice fails", async () => {
   await open(WATCH);
   iris.command = () => json({ status: "no_card" });
@@ -223,6 +253,21 @@ test("a menu goes back to what the TV uses if a choice fails", async () => {
   await see(() => document.querySelector(".menus select").value === "captions:");
 });
 
+test("a menu keeps a choice that the TV is slow to apply", async () => {
+  await open(WATCH);
+  await tab.run(() => {
+    globalThis.seen = [];
+    const menus = document.querySelector("#player .menus");
+    new MutationObserver(() => globalThis.seen.push(menus.querySelector("b").textContent)).observe(menus, { childList: true, subtree: true });
+    const menu = menus.querySelector("select");
+    menu.value = "captions:en";
+    menu.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await sent();
+  await pause(1500);
+  assert.deepEqual([...new Set(await tab.run(() => globalThis.seen))], ["English"]);
+});
+
 test("an answer that arrives late doesn't undo a newer one", async () => {
   await open(WATCH);
   let release;
@@ -231,7 +276,7 @@ test("an answer that arrives late doesn't undo a newer one", async () => {
     iris.page = () => json(iris.shown);
     return new Promise((resolve) => { release = () => resolve(json(WATCH)); });
   };
-  for (let tries = 0; !release && tries < 150; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => release);
   iris.shown = { ...WATCH, player: { ...PLAYER, paused: true } };
   await tab.run(() => {
     globalThis.labels = [];
@@ -241,7 +286,7 @@ test("an answer that arrives late doesn't undo a newer one", async () => {
   await press("#play");
   await see(() => document.querySelector("#play").ariaLabel === "Play");
   release();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await pause(300);
   assert.deepEqual([...new Set(await tab.run(() => globalThis.labels))], ["Play"]);
 });
 
@@ -252,8 +297,8 @@ test("one failed read doesn't bring back the tiles, but a TV that stays away doe
     failures++;
     return { status: 502, body: "navigating" };
   };
-  while (!failures) await new Promise((resolve) => setTimeout(resolve, 20));
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await until(() => failures);
+  await pause(200);
   assert.equal(await isShown("#tiles"), false);
   assert.ok(await tab.waitFor(() => !document.querySelector("#tiles").hidden, 5000));
 });
@@ -270,14 +315,39 @@ test("going back to a page returns to the same place, even if its rows load late
   await see(() => Math.abs(scrollY - 800) < 2);
 });
 
+test("failed reads only count while they follow each other", async () => {
+  await open(BROWSE);
+  let reads = 0;
+  iris.page = () => (reads++ % 2 ? json(iris.shown) : { status: 502, body: "navigating" });
+  await until(() => reads >= 7);
+  assert.equal(await isShown("#tiles"), false);
+});
+
+test("a page that became shorter doesn't hold on to whoever scrolls it", async () => {
+  await open(BROWSE);
+  await see(() => document.querySelectorAll(".cards button").length === 48);
+  await tab.run(() => scrollTo(0, 3000));
+  iris.shown = WATCH;
+  await see(() => document.querySelector("#player").checkVisibility());
+  iris.shown = { ...BROWSE, rows: [{ title: "Popular", strip: false, cards: cards(16) }] };
+  await see(() => scrollY > 200);
+  await tab.command("Input.dispatchKeyEvent", { type: "keyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+  await see(() => scrollY === 0);
+  await pause(1500);
+  assert.equal(await tab.run(() => scrollY), 0);
+});
+
 test("the TV follows the phone's scrolling", async () => {
   await open(BROWSE);
   await see(() => document.querySelectorAll(".cards button").length === 48);
   await tab.command("Input.dispatchMouseEvent", { type: "mouseWheel", x: 100, y: 300, deltaX: 0, deltaY: 600 });
   await see(() => scrollY > 300);
-  for (let tries = 0; !iris.commands.length && tries < 150; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(iris.commands[0].command, "scroll_to");
-  assert.match(iris.commands[0].card, /^Film:\d+$/);
+  const atMiddle = () => tab.run(() =>
+    [...document.querySelectorAll(".cards button")].find((card) => card.getBoundingClientRect().bottom >= innerHeight / 2).dataset.card);
+  await pause(600);
+  const card = await atMiddle();
+  assert.notEqual(card, "Film:0");
+  assert.deepEqual(iris.commands.at(-1), { command: "scroll_to", card });
 });
 
 const touch = (type, ...points) =>
@@ -312,9 +382,9 @@ test("two fingers scroll, and don't tap", async () => {
   await touch("touchMove", [100, 200], [200, 200]);
   await touch("touchEnd");
   await sent();
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await pause(200);
   const commands = await sent();
-  assert.ok(commands.every(({ command, by }) => command === "scroll" && by > 0), JSON.stringify(commands));
+  assert.ok(commands.length > 0 && commands.every(({ command, by }) => command === "scroll" && by > 0), JSON.stringify(commands));
 });
 
 test("a tap waits for the moves before it", async () => {
@@ -325,7 +395,7 @@ test("a tap waits for the moves before it", async () => {
     if (command === "tap") overtook ||= isMoving;
     if (command === "point") {
       isMoving = true;
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await pause(300);
       isMoving = false;
     }
     return json({ status: "done" });
@@ -339,6 +409,23 @@ test("a tap waits for the moves before it", async () => {
   const commands = await sent(2);
   assert.equal(commands.at(-1).command, "tap");
   assert.equal(overtook, false);
+});
+
+test("moves wait for the tap before them", async () => {
+  await openTouchpad();
+  let release;
+  iris.command = ({ command }) =>
+    command === "tap" ? new Promise((resolve) => { release = () => resolve(json({ status: "done" })); }) : json({ status: "done" });
+  await touch("touchStart", [100, 200]);
+  await touch("touchEnd");
+  await until(() => release);
+  await touch("touchStart", [100, 200]);
+  await touch("touchMove", [160, 200]);
+  await touch("touchEnd");
+  await pause(300);
+  assert.deepEqual(await sent(), [{ command: "tap" }]);
+  release();
+  assert.equal((await sent(2))[1].command, "point");
 });
 
 test("problems are explained", async () => {
@@ -355,6 +442,6 @@ test("a phone that's no longer paired loads the page again, to pair", async () =
     iris.page = () => json(iris.shown);
     return { status: 401 };
   };
-  for (let tries = 0; iris.loads === loads && tries < 150; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => iris.loads > loads);
   assert.equal(iris.loads, loads + 1);
 });

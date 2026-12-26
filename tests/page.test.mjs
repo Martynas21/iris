@@ -36,29 +36,19 @@ async function open(url, body) {
   assert.ok(isLoaded, `${url} didn't load`);
 }
 
-// Iris rejects a whole page if anything in it is missing or has another type than in src/protocol.rs.
-const ACTION = { id: "string", title: "string" };
-const MENU = { title: "string", options: [{ ...ACTION, on: "boolean" }] };
-const CARD = { ...ACTION, detail: "string", image: "string" };
-const DETAILS = { title: "string", image: "string", synopsis: "string", actions: [ACTION], menus: [MENU] };
-const PLAYER = {
-  title: "string", subtitle: "string", image: "string", position: "number", duration: "number", paused: "boolean",
-  seekable: "boolean", level: "number", muted: "boolean", actions: [ACTION], menus: [MENU],
-};
-const SHAPE = { url: "string", searchable: "boolean", sections: [ACTION], rows: [{ title: "string", strip: "boolean", cards: [CARD] }] };
+// Iris rejects a whole page if anything in it is missing or has another type, so each one has to look
+// like the example, which a test in src/protocol.rs keeps up to date.
+const { home, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
 
-function checkShape(value, shape, path = "page") {
-  if (!shape) {
-    checkShape(value, SHAPE);
-    if (value.details !== null) checkShape(value.details, DETAILS, "page.details");
-    if (value.player !== null) checkShape(value.player, PLAYER, "page.player");
-  } else if (Array.isArray(shape)) {
+function checkShape(value, example = EXAMPLE, path = "page") {
+  if (value === null && ["page.details", "page.player"].includes(path)) return;
+  if (Array.isArray(example)) {
     assert.ok(Array.isArray(value), `${path} isn't a list`);
-    value.forEach((item, index) => checkShape(item, shape[0], `${path}[${index}]`));
-  } else if (typeof shape === "object") {
-    for (const [name, inner] of Object.entries(shape)) checkShape(value?.[name], inner, `${path}.${name}`);
+    value.forEach((item, index) => checkShape(item, example[0], `${path}[${index}]`));
+  } else if (typeof example === "object") {
+    for (const [name, inner] of Object.entries(example)) checkShape(value?.[name], inner, `${path}.${name}`);
   } else {
-    assert.equal(typeof value, shape, path);
+    assert.equal(typeof value, typeof example, path);
   }
 }
 
@@ -327,6 +317,13 @@ test("a YouTube video fills the screen until it's told not to or left", async ()
   await tab.evaluate(`history.pushState(null, "", "/feed/history")`);
   await read();
   assert.equal(await fills(), false);
+});
+
+test("YouTube's page stays as it is if its video can't be played", async () => {
+  await openYouTube();
+  await tab.evaluate(`document.querySelector("video").remove()`);
+  assert.equal((await read()).player, null);
+  assert.equal(await tab.evaluate(`document.documentElement.classList.contains("iris-fill")`), false);
 });
 
 test("the remembered volume reaches YouTube's player even if it starts after the video", async () => {

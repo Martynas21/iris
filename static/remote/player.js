@@ -6,7 +6,8 @@ const LEAVE_FULL_SCREEN = "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5";
 const FILL_SCREEN = "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
 
 const scrub = find("#position");
-let scrubbing = false;
+// The drag or seek that keeps the slider where it is, whatever the TV says.
+let hold;
 const time = (seconds) => {
   const whole = Math.max(0, Math.round(seconds));
   const parts = [Math.floor(whole / 60) % 60, whole % 60].map((part) => String(part).padStart(2, "0"));
@@ -23,20 +24,21 @@ function showTimes() {
 }
 
 scrub.addEventListener("input", () => {
-  scrubbing = true;
+  hold = {};
   showTimes();
 });
 
 // If the slider ends up where it was, this is all that happens.
-for (const name of ["pointerup", "pointercancel"]) scrub.addEventListener(name, () => { scrubbing = false; });
+for (const name of ["pointerup", "pointercancel"]) scrub.addEventListener(name, () => { hold = undefined; });
 
 // Calls `seek` with a time in seconds once the slider is let go.
 export function onSeek(seek) {
   scrub.addEventListener("change", async () => {
     // Until the video has moved, its old position would pull the slider back.
-    scrubbing = true;
+    const own = {};
+    hold = own;
     await seek(Number(scrub.value));
-    scrubbing = false;
+    if (hold === own) hold = undefined;
   });
 }
 
@@ -57,7 +59,7 @@ export function showPlayer(player) {
   find("#mute").setAttribute("aria-pressed", player.muted);
   find("#fill").ariaLabel = known.get("fill")?.title ?? "";
   find("#fill path").setAttribute("d", known.get("fill")?.title === "Show the page" ? LEAVE_FULL_SCREEN : FILL_SCREEN);
-  if (!scrubbing) {
+  if (!hold) {
     scrub.max = Math.round(player.duration);
     scrub.value = Math.round(player.position);
     showTimes();

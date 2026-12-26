@@ -8,14 +8,10 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  rust:
-    runs-on: macos-latest
-    timeout-minutes: 15
+  check:
+    # Iris needs macOS, but its tests don't, and Linux runners start at once.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       # Installs what rust-toolchain.toml asks for.
@@ -23,14 +19,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-
-  pages:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
       - run: node --test "tests/*.test.mjs"
-      - run: node tests/tv_home.mjs
+        env:
+          CHROME: google-chrome

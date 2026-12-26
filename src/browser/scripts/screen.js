@@ -5,6 +5,7 @@
     'a[href], button, summary, label, input:is([type="submit"], [type="button"]), :is([role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"])';
   const DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
   const LIMIT = 60;
+  const PREFIX = "screen:";
 
   // These also look inside web components.
   const parentOf = (element) => element.parentElement ?? element.getRootNode().host;
@@ -108,9 +109,9 @@
     return found.map(({ element, point, ...card }) => {
       const same = found.filter((other) => other.title === card.title);
       // If the screen changes, the ID no longer matches, so nothing else gets pressed instead.
-      const id = `screen:${same.findIndex((other) => other.element === element) + 1}/${same.length}:${card.title}`;
+      const id = `${PREFIX}${same.findIndex((other) => other.element === element) + 1}/${same.length}:${card.title}`;
       const opensTab = element.matches('a[target="_blank"]') && /^https?:/.test(element.href);
-      return { card: { id, ...card }, reaction: opensTab ? { navigate: element.href } : { mouse: { ...point, action: "click", by: 0 } } };
+      return { card: { id, ...card }, reaction: opensTab ? { navigate: element.href } : { click: point } };
     });
   };
 
@@ -124,8 +125,8 @@
     if (!area) return [];
     const height = area === document.scrollingElement ? innerHeight : area.clientHeight;
     const scroll = (title, by) => ({
-      card: { id: `screen:${title}`, title, detail: "", image: "" },
-      reaction: { mouse: { ...middle, action: "scroll", by } },
+      card: { id: `${PREFIX}${title}`, title, detail: "", image: "" },
+      reaction: { wheel: { ...middle, by } },
     });
     return [
       area.scrollTop + height < area.scrollHeight - 1 && scroll("Scroll down", height * 0.8),
@@ -136,6 +137,7 @@
   const items = () => [...buttons(), ...scrolls()];
   return {
     isBlocked,
+    owns: (id) => id.startsWith(PREFIX),
     cards: () => items().map(({ card }) => card),
     find: (id) => items().find(({ card }) => card.id === id)?.reaction,
   };

@@ -1,516 +1,328 @@
 use std::{
+    ffi::OsString,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use futures_util::{SinkExt, StreamExt};
-use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result, bail};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::{
-    net::TcpStream,
-    sync::Mutex,
-    time::{sleep, timeout},
-};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio::{sync::Mutex, time::timeout};
 
+use super::{
+    audio::{Audio, VolumeChange},
+    devtools::{
+        Connection, CreatedTarget, DevTools, Evaluated, Navigated, NavigationHistory, TargetId,
+        Targets,
+    },
+    script::{PageAction, Reaction},
+};
 use crate::{
     config::Config,
     platform,
-    protocol::{Outcome, Page, Status},
+    protocol::{Page, Status},
 };
 
-const PAGE: &str = concat!(
-    "(action, text) => (",
-    include_str!("page.js"),
-    ")(action, text, [",
-    include_str!("sites/youtube.js"),
-    ",",
-    include_str!("sites/netflix.js"),
-    "],",
-    include_str!("screen.js"),
-    ")"
-);
-
-const VOLUME_STEP: u8 = 10;
-// How long the home page's scripts get. Its closing animation takes 900 ms.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the home page's scripts get. Its closing animation takes 900 ms.
 const HOME_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1500);
 
-#[derive(Clone, Copy)]
-pub enum VolumeChange {
-    Up,
-    Down,
-    ToggleMute,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-struct Audio {
-    level: u8,
-    muted: bool,
-}
-
-impl Audio {
-    fn after(self, change: VolumeChange) -> Self {
-        match change {
-            VolumeChange::Up => Self {
-                level: self.level.saturating_add(VOLUME_STEP).min(100),
-                muted: false,
-            },
-            VolumeChange::Down => Self {
-                level: self.level.saturating_sub(VOLUME_STEP),
-                ..self
-            },
-            VolumeChange::ToggleMute => Self {
-                muted: !self.muted,
-                ..self
-            },
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Reaction {
-    Done(Status),
-    Navigate(String),
-    Mouse {
-        x: f64,
-        y: f64,
-        action: MouseAction,
-        by: f64,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum MouseAction {
-    Move,
-    Click,
-    Scroll,
-}
-
-#[derive(Deserialize)]
-struct Version {
-    #[serde(rename = "webSocketDebuggerUrl")]
-    socket_url: String,
-}
-
+/// The browser tab that's shown on the TV.
+#[derive(Debug)]
 pub struct Session {
-    debug_port: u16,
-    tv_url: String,
-    target_id: Mutex<String>,
-    // How many times a page has been asked for, so that a waiting `open` can tell it's out of date.
+    devtools: DevTools,
+    home_url: String,
+    tab: Mutex<TargetId>,
+    /// How many times a page has been asked for, so that a waiting `open` can tell it's out of date.
     navigations: AtomicU64,
+    /// The volume last set from a phone, to carry over to other pages.
     audio: Mutex<Option<Audio>>,
 }
 
 impl Session {
-    pub async fn navigate(&self, url: &str) -> Result<Outcome> {
-        self.start_navigation();
-        self.load(url).await
+    /// Starts the browser and shows the home page in it.
+    pub async fn launch(devtools: DevTools, config: &Config, browser: &str) -> Result<Self> {
+        let name = Path::new(browser)
+            .file_stem()
+            .context("browser must be an app name or path")?;
+        let mut profile = OsString::from("--user-data-dir=");
+        profile.push(config.profile_dir()?.join(name));
+        let debug_port = format!("--remote-debugging-port={}", config.debug_port);
+        platform::launch_in_background(
+            browser,
+            [
+                profile,
+                debug_port.into(),
+                "--no-first-run".into(),
+                "--no-default-browser-check".into(),
+                "--no-startup-window".into(),
+                "--disable-backgrounding-occluded-windows".into(),
+            ],
+        )
+        .await?;
+
+        devtools.wait_until_started(START_TIMEOUT).await?;
+        Self::attach(devtools, config.home_url()).await
     }
 
-    // Like `navigate`, but the home page first plays its closing animation.
-    pub async fn open(&self, url: &str) -> Result<Outcome> {
+    /// Shows the home page in a browser that's already running, and closes its other tabs.
+    pub async fn attach(devtools: DevTools, home_url: String) -> Result<Self> {
+        let mut browser = devtools.browser().await?;
+        let tab = create_tab(&mut browser, &home_url).await?;
+        for restored in tabs(&mut browser).await? {
+            if restored == tab {
+                continue;
+            }
+            let params = json!({ "targetId": restored });
+            if let Err(error) = browser.run("Target.closeTarget", params).await {
+                eprintln!("could not close a restored tab: {error:#}");
+            }
+        }
+        Ok(Self {
+            devtools,
+            home_url,
+            tab: Mutex::new(tab),
+            navigations: AtomicU64::new(0),
+            audio: Mutex::new(None),
+        })
+    }
+
+    /// Opens an app. The home page first plays its closing animation.
+    pub async fn open(&self, url: &str) -> Result<Status> {
         let navigation = self.start_navigation();
         // The app opens even if the animation fails.
         let _ = self.run_on_home("closeIris()").await;
-        if self.navigations.load(Ordering::Relaxed) != navigation {
-            return Ok(Outcome {
-                status: Status::Done,
-            });
-        }
-        self.load(url).await
+        self.load(url, navigation).await
     }
 
-    // Shows the home page. One that's already there isn't reloaded, so its picture carries on.
-    pub async fn home(&self) -> Result<Outcome> {
-        self.start_navigation();
+    /// Shows the home page. One that's already there isn't reloaded, so its picture carries on.
+    pub async fn home(&self) -> Result<Status> {
+        let navigation = self.start_navigation();
         if self.reopen_home().await {
-            return Ok(Outcome {
-                status: Status::Opened,
-            });
+            return Ok(Status::Opened);
         }
-        self.load(&self.tv_url).await
+        self.load(&self.home_url, navigation).await
     }
 
-    // False if the tab isn't on the home page, or the page's scripts can't reopen it.
-    async fn reopen_home(&self) -> bool {
-        let reopened = self.run_on_home("(reopenIris(), true)").await;
-        matches!(reopened, Ok(Value::Bool(true)))
+    /// Goes back a page, but never past the home page.
+    pub async fn back(&self) -> Result<Status> {
+        self.start_navigation();
+        let mut tab = self.connect().await?;
+        let history = tab.call("Page.getNavigationHistory", json!({})).await?;
+        if let Some(entry) = previous_entry(&history, &self.home_url) {
+            let params = json!({ "entryId": entry });
+            tab.run("Page.navigateToHistoryEntry", params).await?;
+        } else {
+            // An app may have been about to open, leaving the home page closing.
+            self.reopen_home().await;
+        }
+        Ok(Status::Done)
     }
 
-    // Runs the script only if the tab is on the home page, and returns false if it isn't.
-    async fn run_on_home(&self, script: &str) -> Result<Value> {
-        let script = format!("location.href === {} && {script}", json!(self.tv_url));
-        timeout(HOME_SCRIPT_TIMEOUT, self.evaluate(&script))
-            .await
-            .context("the home page took too long")?
+    pub async fn change_volume(&self, change: VolumeChange) -> Result<Status> {
+        // Held throughout, so that two phones' changes add up.
+        let mut remembered = self.audio.lock().await;
+        let current: Option<Audio> = self.run_action(&PageAction::GetAudio).await?;
+        let Some(current) = current else {
+            return Ok(Status::NoVideo);
+        };
+        let audio = current.after(change);
+        let () = self.run_action(&PageAction::SetAudio(audio)).await?;
+        *remembered = Some(audio);
+        Ok(audio.into())
+    }
+
+    /// Describes the page for the phones. Also restores the remembered volume on a new page.
+    pub async fn read_page(&self) -> Result<Page> {
+        let remembered = *self.audio.lock().await;
+        let mut page: Page = self.run_action(&PageAction::Read(remembered)).await?;
+        page.home = page.url == self.home_url;
+        Ok(page)
+    }
+
+    /// Has the page do something, and does what the page leaves to Iris.
+    pub async fn act(&self, action: &PageAction) -> Result<Status> {
+        let navigation = self.navigations.load(Ordering::Relaxed);
+        match self.run_action(action).await? {
+            Reaction::Done(status) => return Ok(status),
+            Reaction::Navigate(url) => {
+                // Whatever was asked for in the meantime goes first.
+                let next = navigation + 1;
+                let is_latest = self.navigations.compare_exchange(
+                    navigation,
+                    next,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+                return match is_latest {
+                    Ok(_) => self.load(&url, next).await,
+                    Err(_) => Ok(Status::Done),
+                };
+            }
+            Reaction::MoveTo { x, y } => {
+                self.send_mouse([json!({ "type": "mouseMoved", "x": x, "y": y })])
+                    .await?;
+            }
+            Reaction::Click { x, y } => {
+                let button = |kind| json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 });
+                self.send_mouse([
+                    json!({ "type": "mouseMoved", "x": x, "y": y }),
+                    button("mousePressed"),
+                    button("mouseReleased"),
+                ])
+                .await?;
+            }
+            Reaction::Wheel { x, y, by } => {
+                self.send_mouse([
+                    json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": by }),
+                ])
+                .await?;
+            }
+        }
+        Ok(Status::Done)
+    }
+
+    async fn send_mouse(&self, events: impl IntoIterator<Item = Value>) -> Result<()> {
+        let mut tab = self.connect().await?;
+        for event in events {
+            tab.run("Input.dispatchMouseEvent", event).await?;
+        }
+        Ok(())
     }
 
     fn start_navigation(&self) -> u64 {
         self.navigations.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    async fn load(&self, url: &str) -> Result<Outcome> {
-        let result = self.call("Page.navigate", json!({ "url": url })).await?;
-        if let Some(error) = result["errorText"].as_str() {
+    /// Loads a page, unless another has been asked for since the given navigation.
+    async fn load(&self, url: &str, navigation: u64) -> Result<Status> {
+        let mut tab = self.connect().await?;
+        if self.navigations.load(Ordering::Relaxed) != navigation {
+            return Ok(Status::Done);
+        }
+        let navigated: Navigated = tab.call("Page.navigate", json!({ "url": url })).await?;
+        if let Some(error) = navigated.error_text {
             bail!("could not open {url}: {error}");
         }
-        Ok(Outcome {
-            status: Status::Opened,
-        })
+        Ok(Status::Opened)
     }
 
-    pub async fn change_volume(&self, change: VolumeChange) -> Result<Outcome> {
-        let mut remembered = self.audio.lock().await;
-        let current: Option<Audio> =
-            serde_json::from_value(self.evaluate(&page_script("audio", "")).await?)
-                .context("unexpected volume result")?;
-        let Some(current) = current else {
-            return Ok(Outcome {
-                status: Status::NoVideo,
-            });
-        };
-        let audio = current.after(change);
-        let text = serde_json::to_string(&audio)?;
-        // Chrome pauses a video that's unmuted without the user.
-        self.evaluate_as_user(&page_script("set_audio", &text))
-            .await?;
-        *remembered = Some(audio);
-        let status = if audio.muted {
-            Status::Muted
-        } else {
-            Status::Volume(audio.level)
-        };
-        Ok(Outcome { status })
+    /// False if the tab isn't on the home page, or the page's scripts can't reopen it.
+    async fn reopen_home(&self) -> bool {
+        self.run_on_home("(reopenIris(), true)")
+            .await
+            .is_ok_and(|reopened| reopened == true)
     }
 
-    pub async fn read_page(&self) -> Result<Page> {
-        let remembered = *self.audio.lock().await;
-        let text = serde_json::to_string(&remembered)?;
-        let script = page_script("read", &text);
-        // Reading also restores the remembered volume, which can unmute a video.
-        let page = if remembered.is_some() {
-            self.evaluate_as_user(&script).await?
-        } else {
-            self.evaluate(&script).await?
-        };
-        let mut page: Page = serde_json::from_value(page).context("unexpected page contents")?;
-        page.home = page.url == self.tv_url;
-        Ok(page)
+    /// Runs the script only if the tab is on the home page, and returns false if it isn't.
+    async fn run_on_home(&self, script: &str) -> Result<Value> {
+        let script = format!("location.href === {} && {script}", json!(self.home_url));
+        let mut tab = self.connect().await?;
+        timeout(HOME_SCRIPT_TIMEOUT, evaluate(&mut tab, &script, false))
+            .await
+            .context("the home page took too long")?
     }
 
-    pub async fn act(&self, action: &str, text: &str) -> Result<Outcome> {
-        let script = page_script(action, text);
-        // These can start a video, which a page may only do on behalf of the user.
-        let reaction = if matches!(action, "toggle" | "select" | "seek" | "skip") {
-            self.evaluate_as_user(&script).await?
-        } else {
-            self.evaluate(&script).await?
-        };
-        let status = match serde_json::from_value(reaction).context("unexpected page result")? {
-            Reaction::Done(status) => status,
-            Reaction::Navigate(url) => return self.navigate(&url).await,
-            Reaction::Mouse { x, y, action, by } => {
-                self.mouse(x, y, action, by).await?;
-                Status::Done
-            }
-        };
-        Ok(Outcome { status })
+    async fn run_action<T: DeserializeOwned>(&self, action: &PageAction) -> Result<T> {
+        let mut tab = self.connect().await?;
+        evaluate(&mut tab, &action.to_string(), action.needs_user()).await
     }
 
-    async fn mouse(&self, x: f64, y: f64, action: MouseAction, by: f64) -> Result<()> {
-        let events: &[&str] = match action {
-            MouseAction::Move => &["mouseMoved"],
-            MouseAction::Click => &["mouseMoved", "mousePressed", "mouseReleased"],
-            MouseAction::Scroll => &["mouseWheel"],
-        };
-        for event in events {
-            let mut params = json!({ "type": event, "x": x, "y": y });
-            match *event {
-                "mousePressed" | "mouseReleased" => {
-                    params["button"] = "left".into();
-                    params["clickCount"] = 1.into();
-                }
-                "mouseWheel" => {
-                    params["deltaX"] = 0.into();
-                    params["deltaY"] = by.into();
-                }
-                _ => {}
-            }
-            self.call("Input.dispatchMouseEvent", params).await?;
+    /// Connects to the TV's tab, or to a new one if it was closed.
+    async fn connect(&self) -> Result<Connection> {
+        let mut id = self.tab.lock().await;
+        if let Ok(tab) = self.devtools.tab(&id).await {
+            return Ok(tab);
         }
-        Ok(())
-    }
-
-    pub async fn back(&self) -> Result<Outcome> {
-        self.start_navigation();
-        let history = self.call("Page.getNavigationHistory", json!({})).await?;
-        if let Some(entry) = previous_entry(&history, &self.tv_url) {
-            let params = json!({ "entryId": entry });
-            self.call("Page.navigateToHistoryEntry", params).await?;
-        } else {
-            // An app may have been about to open, leaving the home page closing.
-            self.reopen_home().await;
-        }
-        Ok(Outcome {
-            status: Status::Done,
-        })
-    }
-
-    async fn evaluate(&self, expression: &str) -> Result<Value> {
-        self.run_script(expression, false).await
-    }
-
-    // The page counts this as the user's own action from then on, so it may also ask them to
-    // confirm before they leave it.
-    async fn evaluate_as_user(&self, expression: &str) -> Result<Value> {
-        self.run_script(expression, true).await
-    }
-
-    async fn run_script(&self, expression: &str, user_gesture: bool) -> Result<Value> {
-        let params = json!({
-            "expression": expression,
-            "awaitPromise": true,
-            "returnByValue": true,
-            "userGesture": user_gesture,
-        });
-        let mut result = self.call("Runtime.evaluate", params).await?;
-        if let Some(details) = result.get("exceptionDetails") {
-            bail!("the page refused the command: {details}");
-        }
-        Ok(result["result"]["value"].take())
-    }
-
-    async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let target_id = self.open_tab().await?;
-        let url = format!(
-            "ws://127.0.0.1:{}/devtools/page/{target_id}",
-            self.debug_port
-        );
-        call(&url, method, params).await
-    }
-
-    async fn open_tab(&self) -> Result<String> {
-        let mut target_id = self.target_id.lock().await;
-        let socket_url = browser_socket_url(self.debug_port)
+        let mut browser = self
+            .devtools
+            .browser()
             .await
             .context("could not reach the TV browser; restart Iris")?;
-        if !tabs(&socket_url).await?.contains(&target_id) {
-            *target_id = create_tab(&socket_url, &self.tv_url).await?;
+        if !tabs(&mut browser).await?.contains(&id) {
+            *id = create_tab(&mut browser, &self.home_url).await?;
         }
-        Ok(target_id.clone())
+        self.devtools.tab(&id).await
     }
 }
 
-fn page_script(action: &str, text: &str) -> String {
-    format!("({PAGE})({}, {})", json!(action), json!(text))
+/// With `as_user`, the page counts this as the user's own action from then on, so it may also ask
+/// them to confirm before they leave it.
+async fn evaluate<T: DeserializeOwned>(
+    tab: &mut Connection,
+    expression: &str,
+    as_user: bool,
+) -> Result<T> {
+    let params = json!({
+        "expression": expression,
+        "awaitPromise": true,
+        "returnByValue": true,
+        "userGesture": as_user,
+    });
+    let evaluated: Evaluated = tab.call("Runtime.evaluate", params).await?;
+    if let Some(details) = evaluated.exception_details {
+        bail!("the page refused the command: {details}");
+    }
+    serde_json::from_value(evaluated.result.value).context("unexpected answer from the page")
 }
 
-fn previous_entry(history: &Value, tv_url: &str) -> Option<i64> {
-    let current = usize::try_from(history["currentIndex"].as_u64()?).ok()?;
-    let entries = history["entries"].as_array()?;
-    if entries.get(current)?["url"] == tv_url {
+fn previous_entry(history: &NavigationHistory, home_url: &str) -> Option<i64> {
+    let current = history.entries.get(history.current_index)?;
+    if current.url == home_url {
         return None;
     }
-    entries.get(current.checked_sub(1)?)?["id"].as_i64()
+    let previous = history.current_index.checked_sub(1)?;
+    Some(history.entries.get(previous)?.id)
 }
 
-pub async fn ensure_port_is_free(port: u16, setting: &str) -> Result<()> {
-    ensure!(
-        TcpStream::connect(("127.0.0.1", port)).await.is_err(),
-        "port {port} is already in use; close the previous Iris or its browser, or change {setting}"
-    );
-    Ok(())
-}
-
-pub async fn open_session(config: &Config, browser: &str) -> Result<Session> {
-    let profiles = config.profile_dir()?;
-    let name = Path::new(browser)
-        .file_stem()
-        .context("browser must be an app name or path")?;
-    let args = [
-        format!("--remote-debugging-port={}", config.debug_port),
-        "--no-first-run".to_owned(),
-        "--no-default-browser-check".to_owned(),
-        "--no-startup-window".to_owned(),
-        "--disable-backgrounding-occluded-windows".to_owned(),
-    ];
-    platform::launch_in_background(browser, &profiles.join(name), &args).await?;
-
-    let wait_for_browser = async {
-        loop {
-            if let Ok(url) = browser_socket_url(config.debug_port).await {
-                return url;
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
-    };
-    let socket_url = timeout(Duration::from_secs(30), wait_for_browser)
-        .await
-        .with_context(|| format!("{browser} did not start within 30 seconds"))?;
-    let tv_url = config.tv_url();
-    let target_id = create_tab(&socket_url, &tv_url).await?;
-    for restored in tabs(&socket_url).await? {
-        if restored != target_id {
-            let params = json!({ "targetId": restored });
-            if let Err(error) = call(&socket_url, "Target.closeTarget", params).await {
-                eprintln!("could not close a restored tab: {error:#}");
-            }
-        }
-    }
-    Ok(Session {
-        debug_port: config.debug_port,
-        tv_url,
-        target_id: Mutex::new(target_id),
-        navigations: AtomicU64::new(0),
-        audio: Mutex::new(None),
-    })
-}
-
-async fn create_tab(socket_url: &str, url: &str) -> Result<String> {
+async fn create_tab(browser: &mut Connection, url: &str) -> Result<TargetId> {
     let params = json!({ "url": url, "newWindow": true, "background": true });
-    let created = call(socket_url, "Target.createTarget", params).await?;
-    let target_id = created["targetId"]
-        .as_str()
-        .context("the browser did not return a tab ID")?;
-    // Opera GX adds its own pinned tab to new windows and selects that instead.
-    let params = json!({ "targetId": target_id });
-    call(socket_url, "Target.activateTarget", params).await?;
-    Ok(target_id.to_owned())
+    let created: CreatedTarget = browser.call("Target.createTarget", params).await?;
+    // Opera GX adds its own pinned tab to new windows and selects that instead. A failure here
+    // mustn't lose track of the tab, or each attempt would open another.
+    let params = json!({ "targetId": created.target_id });
+    if let Err(error) = browser.run("Target.activateTarget", params).await {
+        eprintln!("could not bring the TV's tab to the front: {error:#}");
+    }
+    Ok(created.target_id)
 }
 
-async fn tabs(socket_url: &str) -> Result<Vec<String>> {
-    let targets = call(socket_url, "Target.getTargets", json!({})).await?;
-    let targets = targets["targetInfos"]
-        .as_array()
-        .context("the browser did not list its tabs")?;
+async fn tabs(browser: &mut Connection) -> Result<Vec<TargetId>> {
+    let targets: Targets = browser.call("Target.getTargets", json!({})).await?;
     Ok(targets
-        .iter()
-        .filter(|target| target["type"] == "page")
-        .filter_map(|target| target["targetId"].as_str().map(str::to_owned))
+        .target_infos
+        .into_iter()
+        .filter(|target| target.kind == "page")
+        .map(|target| target.target_id)
         .collect())
-}
-
-pub async fn close(debug_port: u16) -> Result<()> {
-    let socket_url = browser_socket_url(debug_port).await?;
-    call(&socket_url, "Browser.close", json!({})).await?;
-    Ok(())
-}
-
-async fn browser_socket_url(debug_port: u16) -> Result<String> {
-    let url = format!("http://127.0.0.1:{debug_port}/json/version");
-    let version: Version = http_client()?
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(version.socket_url)
-}
-
-pub fn http_client() -> Result<Client> {
-    Ok(Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(20))
-        .build()?)
-}
-
-async fn call(url: &str, method: &str, params: Value) -> Result<Value> {
-    let exchange = async {
-        let (mut socket, _) = connect_async(url)
-            .await
-            .context("could not reach the TV browser; was the tab closed?")?;
-        let request = json!({ "id": 1, "method": method, "params": params });
-        socket.send(Message::text(request.to_string())).await?;
-        while let Some(message) = socket.next().await {
-            let Message::Text(text) = message? else {
-                continue;
-            };
-            let mut reply: Value = serde_json::from_str(&text)?;
-            if reply["id"] != 1 {
-                continue;
-            }
-            if let Some(error) = reply.get("error") {
-                bail!("{method} failed: {error}");
-            }
-            return Ok(reply["result"].take());
-        }
-        Err(anyhow!("the browser closed the connection"))
-    };
-    timeout(Duration::from_secs(15), exchange)
-        .await
-        .with_context(|| format!("{method} timed out"))?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn typed_text_reaches_the_page_only_as_text() {
-        for text in [
-            r#"x"); document.title = "changed"; (""#,
-            r#"back\slash 'quotes' `${1}`"#,
-            "two\nlines\u{2028}ąž 🎬",
-        ] {
-            let script = page_script("search", text);
-            let argument = script
-                .strip_prefix(&format!("({PAGE})(\"search\", "))
-                .and_then(|rest| rest.strip_suffix(')'))
-                .unwrap();
-            assert_eq!(serde_json::from_str::<String>(argument).unwrap(), text);
-        }
-    }
-
-    #[test]
-    fn volume_stays_between_0_and_100() {
-        let audio = |level| Audio {
-            level,
-            muted: false,
-        };
-        assert_eq!(audio(50).after(VolumeChange::Up), audio(60));
-        assert_eq!(audio(50).after(VolumeChange::Down), audio(40));
-        assert_eq!(audio(95).after(VolumeChange::Up), audio(100));
-        assert_eq!(audio(100).after(VolumeChange::Up), audio(100));
-        assert_eq!(audio(5).after(VolumeChange::Down), audio(0));
-        assert_eq!(audio(0).after(VolumeChange::Down), audio(0));
-    }
-
-    #[test]
-    fn unmuting_restores_the_previous_level() {
-        let audio = Audio {
-            level: 70,
-            muted: false,
-        };
-        let muted = audio.after(VolumeChange::ToggleMute);
-        assert!(muted.muted);
-        assert_eq!(muted.after(VolumeChange::ToggleMute), audio);
-        assert!(!muted.after(VolumeChange::Up).muted);
-        assert!(muted.after(VolumeChange::Down).muted);
-    }
+    use crate::browser::devtools::NavigationEntry;
 
     #[test]
     fn back_goes_to_the_previous_page_but_never_leaves_the_home_page() {
-        let tv = "http://127.0.0.1:7777/tv";
-        let history = |current: usize| {
-            json!({
-                "currentIndex": current,
-                "entries": [
-                    { "id": 10, "url": "https://example.com/first" },
-                    { "id": 11, "url": tv },
-                    { "id": 12, "url": "https://example.com/browse" },
-                    { "id": 13, "url": "https://example.com/watch" },
-                ],
+        let home = "http://127.0.0.1:7777/tv";
+        let history = |current_index| NavigationHistory {
+            current_index,
+            entries: [
+                (10, "https://example.com/first"),
+                (11, home),
+                (12, "https://example.com/browse"),
+                (13, "https://example.com/watch"),
+            ]
+            .map(|(id, url)| NavigationEntry {
+                id,
+                url: url.to_owned(),
             })
+            .into(),
         };
-        assert_eq!(previous_entry(&history(3), tv), Some(12));
-        assert_eq!(previous_entry(&history(2), tv), Some(11));
-        assert_eq!(previous_entry(&history(1), tv), None);
-        assert_eq!(previous_entry(&history(0), tv), None);
+        assert_eq!(previous_entry(&history(3), home), Some(12));
+        assert_eq!(previous_entry(&history(2), home), Some(11));
+        assert_eq!(previous_entry(&history(1), home), None);
+        assert_eq!(previous_entry(&history(0), home), None);
     }
 }

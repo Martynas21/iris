@@ -59,7 +59,11 @@
     };
   },
 
-  fill(on) {
+  // Fills the screen with the video, and stops once it's no longer the page's subject.
+  arrange() {
+    const on = location.pathname === "/watch" && !window.irisWindowed && Boolean(document.querySelector("#movie_player")?.getVideoData);
+    const wasOn = document.documentElement.classList.contains("iris-fill");
+    if (wasOn === on) return;
     if (!document.querySelector("#iris-fill")) {
       const style = document.createElement("style");
       style.id = "iris-fill";
@@ -72,16 +76,13 @@
       `;
       document.head.append(style);
     }
-    const wasOn = document.documentElement.classList.contains("iris-fill");
     document.documentElement.classList.toggle("iris-fill", on);
-    if (wasOn !== on) dispatchEvent(new Event("resize"));
+    dispatchEvent(new Event("resize"));
   },
 
   player(video) {
     const player = document.querySelector("#movie_player");
-    if (!player?.getVideoData || !player.contains(video)) return {};
-    this.fill(location.pathname === "/watch" && !window.irisWindowed);
-
+    if (!player?.getVideoData || !player.contains(video)) return undefined;
     const { title, author, isLive, video_id: id } = player.getVideoData();
     const ad = player.classList.contains("ad-showing");
     const captions = player.getOption("captions", "tracklist", { includeAsr: true }) ?? [];
@@ -132,12 +133,13 @@
 
   channel: () => document.querySelector("ytd-video-owner-renderer a[href]")?.href,
 
-  find(id) {
+  find(id, clickOn) {
     const player = document.querySelector("#movie_player");
     const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
     if (id === "skip_ad") {
-      const box = this.adButton()?.getBoundingClientRect();
-      return box && (() => ({ mouse: { x: box.x + box.width / 2, y: box.y + box.height / 2, action: "click", by: 0 } }));
+      // Only a real click of the mouse skips an ad.
+      const button = this.adButton();
+      return button && (() => clickOn(button));
     }
     if (id === "next") return () => player.nextVideo();
     if (id === "channel") return () => ({ navigate: this.channel() });

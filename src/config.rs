@@ -1,6 +1,8 @@
+//! The settings in `iris.toml`.
+
 use std::{
-    fs,
-    path::{Path, PathBuf},
+    fmt, fs,
+    path::{self, Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
@@ -21,7 +23,7 @@ pub struct Config {
     pub theme: Theme,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
@@ -29,12 +31,12 @@ pub enum Theme {
     Sea,
 }
 
-impl Theme {
-    pub fn name(self) -> &'static str {
-        match self {
+impl fmt::Display for Theme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
             Self::Hills => "hills",
             Self::Sea => "sea",
-        }
+        })
     }
 }
 
@@ -52,20 +54,24 @@ impl Config {
         toml::from_str(&text).with_context(|| format!("invalid config file {}", path.display()))
     }
 
+    /// Finds a tile by its name, ignoring case.
     pub fn tile(&self, name: &str) -> Option<&Tile> {
         self.tiles
             .iter()
             .find(|tile| tile.name.eq_ignore_ascii_case(name))
     }
 
+    /// The folder for the browsers' profiles and what Iris remembers.
     pub fn profile_dir(&self) -> Result<PathBuf> {
         match &self.profile_dir {
-            Some(path) => Ok(std::path::absolute(path)?),
+            Some(folder) => path::absolute(folder)
+                .with_context(|| format!("invalid profile_dir {}", folder.display())),
             None => platform::default_profile_dir(),
         }
     }
 
-    pub fn tv_url(&self) -> String {
+    /// The TV's home page, as the TV browser opens it.
+    pub fn home_url(&self) -> String {
         format!("http://127.0.0.1:{}/tv", self.server_port)
     }
 }
@@ -120,7 +126,22 @@ mod tests {
                 .to_string()
                 .contains("sea")
         );
-        assert_eq!(Theme::Sea.name(), "sea");
+        assert_eq!(Theme::Sea.to_string(), "sea");
+    }
+
+    #[test]
+    fn the_sample_config_is_valid() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("iris.toml");
+        let config = Config::load(&sample).unwrap();
+        assert_eq!(config.home_url(), "http://127.0.0.1:7777/tv");
+        assert!(config.tile("youtube").is_some());
+    }
+
+    #[test]
+    fn a_relative_profile_folder_is_made_absolute() {
+        let config: Config = toml::from_str(&format!("profile_dir = \"p\"\n{VALID}")).unwrap();
+        let folder = config.profile_dir().unwrap();
+        assert!(folder.is_absolute() && folder.ends_with("p"));
     }
 
     #[test]

@@ -2,63 +2,39 @@
 // Usage: node --test tests/page.test.mjs
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
+import { launchChrome } from "./support/chrome.mjs";
 
-const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const NETFLIX = "https://www.netflix.com/browse";
 const OTHER = "https://app.example/";
 const FALLBACK = "On the TV";
 
-const source = (name) => readFile(new URL(`../src/${name}`, import.meta.url), "utf8");
-const [script, youtube, netflix, screen] = await Promise.all(["page.js", "sites/youtube.js", "sites/netflix.js", "screen.js"].map(source));
-const PAGE = `(action, text) => (${script})(action, text, [${youtube},${netflix}],${screen})`;
+const source = (name) => readFile(new URL(`../src/browser/scripts/${name}`, import.meta.url), "utf8");
+const [script, youtube, netflix, screen] = await Promise.all(["page.js", "youtube.js", "netflix.js", "screen.js"].map(source));
+const PAGE = `(request) => (${script})(request, [${youtube},${netflix}],${screen})`;
 
 let chrome;
-let profile;
-let socket;
+let tab;
 let html = "";
-let lastId = 0;
-const waiting = new Map();
 
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    waiting.set(++lastId, { resolve, reject });
-    socket.send(JSON.stringify({ id: lastId, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-  return result.value;
-}
-
-const act = (action, text = "") => evaluate(`(${PAGE})(${JSON.stringify(action)}, ${JSON.stringify(text)})`);
-const read = () => act("read", "null");
+const act = (action, argument) => tab.evaluate(`(${PAGE})(${JSON.stringify({ action, argument })})`);
+const read = (audio = null) => act("read", audio);
 const titles = (page) => page.rows.flatMap((row) => row.cards.map((card) => card.title));
-const clicked = () => evaluate("window.clicked");
+const clicked = () => tab.evaluate("window.clicked");
 
 async function open(url, body) {
   html = `<!doctype html><style>body { margin: 0 } button, a { display: inline-block; min-width: 80px; min-height: 30px }</style>${body}`;
-  await send("Page.navigate", { url: "about:blank" });
-  await send("Page.navigate", { url });
-  for (let tries = 0; tries < 100; tries++) {
-    if (await evaluate(`location.href === ${JSON.stringify(url)} && document.readyState === "complete"`)) return;
-    await sleep(20);
-  }
-  throw new Error(`${url} didn't load`);
+  await tab.command("Page.navigate", { url: "about:blank" });
+  await tab.command("Page.navigate", { url });
+  const isLoaded = await tab.waitFor((url) => location.href === url && document.readyState === "complete", 5000, url);
+  assert.ok(isLoaded, `${url} didn't load`);
 }
 
 // Reads the page as often as a phone would, until it has had time to settle.
 async function settle() {
   await read();
-  await evaluate("{ const now = Date.now; Date.now = () => now() + 2100; }");
+  await tab.evaluate("{ const now = Date.now; Date.now = () => now() + 2100; }");
   return read();
 }
 
@@ -66,59 +42,34 @@ async function select(page, title) {
   const card = page.rows.flatMap((row) => row.cards).find((card) => card.title === title);
   assert.ok(card, `${title} isn't on the phone`);
   const reaction = await act("select", card.id);
-  if (reaction.mouse) {
-    const { x, y, action, by } = reaction.mouse;
-    if (action === "scroll") await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: by });
-    else for (const type of ["mousePressed", "mouseReleased"]) {
-      await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
-    }
+  const mouse = (type, params) => tab.command("Input.dispatchMouseEvent", { type, ...params });
+  if (reaction.wheel) {
+    const { x, y, by } = reaction.wheel;
+    await mouse("mouseWheel", { x, y, deltaX: 0, deltaY: by });
+  }
+  if (reaction.click) {
+    for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, { ...reaction.click, button: "left", clickCount: 1 });
   }
   return reaction;
 }
 
 before(async () => {
-  profile = await mkdtemp(join(tmpdir(), "iris-page-"));
-  chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1280,720", "--no-first-run", "about:blank"], {
-    stdio: ["ignore", "ignore", "pipe"],
+  chrome = await launchChrome();
+  // Every request gets the page that's being tested, whatever its address.
+  tab = await chrome.openTab((method, { requestId, resourceType }) => {
+    if (method !== "Fetch.requestPaused") return;
+    tab.command("Fetch.fulfillRequest", {
+      requestId,
+      responseCode: 200,
+      responseHeaders: [{ name: "content-type", value: "text/html; charset=utf-8" }],
+      body: Buffer.from(resourceType === "Document" ? html : "").toString("base64"),
+    }).catch(() => {});
   });
-  const port = await new Promise((resolve, reject) => {
-    let output = "";
-    chrome.on("error", reject);
-    chrome.stderr.on("data", (data) => {
-      output += data;
-      const match = output.match(/DevTools listening on ws:\/\/[^:]+:(\d+)/);
-      if (match) resolve(match[1]);
-    });
-  });
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  socket = new WebSocket(targets.find((target) => target.type === "page").webSocketDebuggerUrl);
-  await once(socket, "open");
-  socket.addEventListener("message", ({ data }) => {
-    const { id, result, error, method, params } = JSON.parse(data);
-    if (method === "Fetch.requestPaused") {
-      send("Fetch.fulfillRequest", {
-        requestId: params.requestId,
-        responseCode: 200,
-        responseHeaders: [{ name: "content-type", value: "text/html; charset=utf-8" }],
-        body: Buffer.from(params.resourceType === "Document" ? html : "").toString("base64"),
-      }).catch(() => {});
-    }
-    if (!id) return;
-    const { resolve, reject } = waiting.get(id);
-    waiting.delete(id);
-    error ? reject(new Error(error.message)) : resolve(result);
-  });
-  await send("Fetch.enable", { patterns: [{ urlPattern: "http*" }] });
+  await tab.resize({ width: 1280, height: 720 });
+  await tab.command("Fetch.enable", { patterns: [{ urlPattern: "http*" }] });
 });
 
-after(async () => {
-  socket?.close();
-  if (chrome?.exitCode === null) {
-    chrome.kill();
-    await once(chrome, "exit");
-  }
-  await rm(profile, { recursive: true, force: true, maxRetries: 5 });
-});
+after(() => chrome?.close());
 
 const CATALOGUE = `
   <div data-uia="carousel-row-section-0"><h2>Popular</h2>
@@ -229,7 +180,7 @@ test("buttons in web components are found", async () => {
 test("a button that has changed since isn't pressed", async () => {
   await open(OTHER, `<button onclick="window.clicked = 'wrong'">Cancel</button>`);
   const page = await settle();
-  await evaluate(`document.querySelector("button").textContent = "Buy"`);
+  await tab.evaluate(`document.querySelector("button").textContent = "Buy"`);
   assert.deepEqual(await select(page, "Cancel"), { done: "no_card" });
   assert.equal(await clicked(), undefined);
 });
@@ -244,6 +195,6 @@ test("a long page can be scrolled to reach the rest", async () => {
   const page = await settle();
   assert.deepEqual(titles(page), ["Top", "Scroll down"]);
   await select(page, "Scroll down");
-  await sleep(500);
+  assert.ok(await tab.waitFor(() => innerHeight + scrollY >= document.documentElement.scrollHeight - 1, 3000));
   assert.deepEqual(titles(await read()), ["Bottom", "Scroll up"]);
 });

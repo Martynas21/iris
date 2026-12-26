@@ -93,7 +93,7 @@
   const actions = {
     read() {
       const watching = isWatching();
-      attempt(() => site?.arrange?.());
+      attempt(() => site?.arrange?.(largestVideo()));
       const player = watching ? openPlayer() : null;
       if (argument && player && !hadAudio(player)) {
         setAudio(player, argument);

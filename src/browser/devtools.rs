@@ -19,6 +19,7 @@ use tokio::{
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A browser that was started with its remote debugging port open.
 #[derive(Clone, Debug)]
@@ -54,17 +55,17 @@ impl DevTools {
     }
 
     /// Waits for a browser that was just launched.
-    pub async fn wait_until_started(&self, limit: Duration) -> Result<()> {
+    pub async fn wait_until_started(&self) -> Result<()> {
         const POLL: Duration = Duration::from_millis(100);
         let started = async {
             while self.browser().await.is_err() {
                 sleep(POLL).await;
             }
         };
-        timeout(limit, started).await.with_context(|| {
+        timeout(START_TIMEOUT, started).await.with_context(|| {
             format!(
-                "the browser did not start within {} seconds",
-                limit.as_secs()
+                "it did not start within {} seconds",
+                START_TIMEOUT.as_secs()
             )
         })
     }

@@ -23,7 +23,7 @@ pub enum Error {
     #[error(transparent)]
     Pairing(#[from] PairError),
     #[error("{0:#}")]
-    Tv(anyhow::Error),
+    Tv(#[from] anyhow::Error),
     #[error("Iris couldn't show this page. See the terminal for details.")]
     Template(#[from] askama::Error),
     #[error("Iris stopped working on this. See the terminal for details.")]

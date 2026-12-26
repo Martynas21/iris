@@ -24,7 +24,6 @@ use crate::{
     protocol::{Page, Status},
 };
 
-const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the home page's scripts get. Its closing animation takes 900 ms.
 const HOME_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -62,7 +61,10 @@ impl Session {
         )
         .await?;
 
-        devtools.wait_until_started(START_TIMEOUT).await?;
+        devtools
+            .wait_until_started()
+            .await
+            .with_context(|| format!("could not start {browser}"))?;
         Self::attach(devtools, config.home_url()).await
     }
 
@@ -99,6 +101,10 @@ impl Session {
     /// Shows the home page. One that's already there isn't reloaded, so its picture carries on.
     pub async fn home(&self) -> Result<Status> {
         let navigation = self.start_navigation();
+        self.connect()
+            .await?
+            .run("Page.stopLoading", json!({}))
+            .await?;
         if self.reopen_home().await {
             return Ok(Status::Opened);
         }
@@ -109,6 +115,8 @@ impl Session {
     pub async fn back(&self) -> Result<Status> {
         self.start_navigation();
         let mut tab = self.connect().await?;
+        // Until an app appears, the home page is still there, and going back is staying on it.
+        tab.run("Page.stopLoading", json!({})).await?;
         let history = tab.call("Page.getNavigationHistory", json!({})).await?;
         if let Some(entry) = previous_entry(&history, &self.home_url) {
             let params = json!({ "entryId": entry });
@@ -147,7 +155,7 @@ impl Session {
         match self.run_action(action).await? {
             Reaction::Done(status) => return Ok(status),
             Reaction::Navigate(url) => {
-                // Whatever was asked for in the meantime goes first.
+                // Not if another page has been asked for while the script ran.
                 let next = navigation + 1;
                 let is_latest = self.navigations.compare_exchange(
                     navigation,
@@ -198,10 +206,15 @@ impl Session {
     /// Loads a page, unless another has been asked for since the given navigation.
     async fn load(&self, url: &str, navigation: u64) -> Result<Status> {
         let mut tab = self.connect().await?;
-        if self.navigations.load(Ordering::Relaxed) != navigation {
+        let is_latest = || self.navigations.load(Ordering::Relaxed) == navigation;
+        if !is_latest() {
             return Ok(Status::Done);
         }
         let navigated: Navigated = tab.call("Page.navigate", json!({ "url": url })).await?;
+        if !is_latest() {
+            // Stopping a page from loading counts as an error.
+            return Ok(Status::Done);
+        }
         if let Some(error) = navigated.error_text {
             bail!("could not open {url}: {error}");
         }
@@ -231,10 +244,12 @@ impl Session {
 
     /// Connects to the TV's tab, or to a new one if it was closed.
     async fn connect(&self) -> Result<Connection> {
-        let mut id = self.tab.lock().await;
+        let id = self.tab.lock().await.clone();
         if let Ok(tab) = self.devtools.tab(&id).await {
             return Ok(tab);
         }
+        // Held until there's a tab again, so that only one is opened.
+        let mut id = self.tab.lock().await;
         let mut browser = self
             .devtools
             .browser()

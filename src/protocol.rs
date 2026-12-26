@@ -142,7 +142,7 @@ pub enum Status {
     PairingShown,
 }
 
-/// What the command line says.
+/// The words for the command line.
 impl fmt::Display for Status {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -156,5 +156,20 @@ impl fmt::Display for Status {
             Self::Done => f.write_str("Done"),
             Self::PairingShown => f.write_str("The pairing code is on the TV."),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    #[test]
+    fn a_page_matches_the_example_that_the_scripts_are_tested_against() {
+        let example: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/page.json")).unwrap();
+        let page: Page = serde_json::from_value(example.clone()).unwrap();
+        assert_eq!(serde_json::to_value(page).unwrap(), example);
     }
 }

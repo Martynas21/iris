@@ -1,6 +1,6 @@
 //! Runs Iris: the server and the TV browser, until either stops or the user quits.
 
-use std::{future::pending, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{future::pending, net::Ipv4Addr, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use tokio::net::{TcpListener, TcpStream};
@@ -12,9 +12,6 @@ use crate::{
     platform,
     server::{self, AppState},
 };
-
-/// How long a browser that's still starting gets, once the user has quit.
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run(config: Config, browser: &str) -> Result<()> {
     let port = config.server_port;
@@ -69,7 +66,7 @@ async fn open_tv(state: &AppState, devtools: DevTools, browser: &str) -> Result<
 /// Closes the browser, first waiting for it if it's still on its way.
 async fn close_tv(devtools: &DevTools, is_starting: bool) -> Result<()> {
     if is_starting {
-        devtools.wait_until_started(CLOSE_TIMEOUT).await?;
+        devtools.wait_until_started().await?;
     }
     devtools.close_browser().await
 }

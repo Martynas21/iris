@@ -11,7 +11,7 @@ Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromi
 
 ```sh
 cargo install --path .
-iris run
+iris run    # in this folder, where iris.toml is
 ```
 
 Iris asks which browser to use and remembers the answer. Then scan the code on the TV with a phone
@@ -19,7 +19,7 @@ on the same Wi-Fi. On the computer itself, the remote is at <http://localhost:77
 
 While Iris runs, `iris open <tile>`, `iris play-pause` and `iris pair` control it from a terminal.
 
-`iris.toml` in the current folder holds the settings. `--config` picks another file.
+The settings are in `iris.toml` in the current folder. `--config` picks another file.
 
 | Setting       | Meaning                                                              |
 | ------------- | -------------------------------------------------------------------- |

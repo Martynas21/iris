@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use axum::http::{StatusCode, header};
 use iris::protocol::TvCommand;
+use qrcode::{QrCode, render::svg};
 use serde_json::{Value, json};
 
 use crate::iris::{Iris, LOCALHOST, MAC, PHONE, text};
@@ -81,7 +82,9 @@ async fn the_code_and_its_picture_are_shown_however_many_phones_are_paired() {
         let body = text(iris.get(MAC, LOCALHOST, "/tv/pairing").await).await;
         let shown: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(shown["code"], code);
-        assert!(shown["qr"].as_str().unwrap().contains("<svg"));
+        let url = iris.state.remote_urls().pop().unwrap();
+        let link = QrCode::new(format!("{url}#{code}")).unwrap();
+        assert_eq!(shown["qr"], link.render::<svg::Color>().build());
         let now = Instant::now();
         iris.state.pairing.pair(&code, name, now).unwrap();
     }

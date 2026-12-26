@@ -60,8 +60,9 @@
   },
 
   // Fills the screen with the video, and stops once it's no longer the page's subject.
-  arrange() {
-    const on = location.pathname === "/watch" && !window.irisWindowed && Boolean(document.querySelector("#movie_player")?.getVideoData);
+  arrange(video) {
+    const player = document.querySelector("#movie_player");
+    const on = location.pathname === "/watch" && !window.irisWindowed && Boolean(player?.getVideoData) && player.contains(video);
     const wasOn = document.documentElement.classList.contains("iris-fill");
     if (wasOn === on) return;
     if (!document.querySelector("#iris-fill")) {

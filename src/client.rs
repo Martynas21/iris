@@ -7,7 +7,7 @@ use reqwest::Client;
 
 use crate::protocol::{Outcome, Status, TvCommand};
 
-/// Every step of a command has a shorter limit of its own, so this is only for when Iris hangs.
+/// Generous, because opening an app waits for the site to answer.
 const TIMEOUT: Duration = Duration::from_mins(1);
 
 pub async fn send(server_port: u16, command: &TvCommand) -> Result<Status> {

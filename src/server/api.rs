@@ -74,7 +74,7 @@ pub async fn pair(
 }
 
 pub async fn page(_: Controller, State(state): State<Arc<AppState>>) -> Result<Json<Page>> {
-    let page = session(&state)?.read_page().await.map_err(Error::Tv)?;
+    let page = session(&state)?.read_page().await?;
     Ok(Json(page))
 }
 
@@ -91,20 +91,20 @@ pub async fn command(
 async fn carry_out(state: &AppState, command: TvCommand) -> Result<Status> {
     let session = session(state)?;
     let action = match command {
-        TvCommand::Home => return session.home().await.map_err(Error::Tv),
-        TvCommand::Back => return session.back().await.map_err(Error::Tv),
-        TvCommand::VolumeUp => return change_volume(session, VolumeChange::Up).await,
-        TvCommand::VolumeDown => return change_volume(session, VolumeChange::Down).await,
-        TvCommand::Mute => return change_volume(session, VolumeChange::ToggleMute).await,
+        TvCommand::Home => return Ok(session.home().await?),
+        TvCommand::Back => return Ok(session.back().await?),
+        TvCommand::VolumeUp => return Ok(session.change_volume(VolumeChange::Up).await?),
+        TvCommand::VolumeDown => return Ok(session.change_volume(VolumeChange::Down).await?),
+        TvCommand::Mute => return Ok(session.change_volume(VolumeChange::ToggleMute).await?),
         TvCommand::Open { tile } => {
             let Some(tile) = state.config.tile(&tile) else {
                 return Err(Error::NoTile(tile));
             };
-            return session.open(tile.url.as_str()).await.map_err(Error::Tv);
+            return Ok(session.open(tile.url.as_str()).await?);
         }
         TvCommand::ShowPairing => {
             // The home page always has the code on it.
-            session.home().await.map_err(Error::Tv)?;
+            session.home().await?;
             return Ok(Status::PairingShown);
         }
         TvCommand::PlayPause => PageAction::Toggle,
@@ -117,11 +117,7 @@ async fn carry_out(state: &AppState, command: TvCommand) -> Result<Status> {
         TvCommand::Tap => PageAction::Tap,
         TvCommand::Scroll { by } => PageAction::Wheel(by),
     };
-    session.act(&action).await.map_err(Error::Tv)
-}
-
-async fn change_volume(session: &Session, change: VolumeChange) -> Result<Status> {
-    session.change_volume(change).await.map_err(Error::Tv)
+    Ok(session.act(&action).await?)
 }
 
 fn session(state: &AppState) -> Result<&Session> {

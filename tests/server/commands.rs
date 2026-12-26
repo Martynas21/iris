@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use axum::http::{StatusCode, header};
+use iris::browser::{DevTools, Session};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    fake_browser::FakeBrowser,
+    fake_browser::{Call, FakeBrowser},
     iris::{HOME_URL, Iris, LOCALHOST, MAC, text},
 };
 
@@ -34,8 +35,21 @@ fn history(current: usize) -> Value {
 
 #[tokio::test]
 async fn starting_replaces_the_restored_tabs_with_the_home_page() {
-    let (_iris, browser) = iris_with_tv().await;
-    assert_eq!(browser.tabs(), ["tab-1"]);
+    let browser = FakeBrowser::start().await;
+    let devtools = DevTools::new(browser.port).unwrap();
+    Session::attach(devtools, HOME_URL.into()).await.unwrap();
+    let mut calls = browser.take_calls();
+    calls.retain(|(method, _)| method != "Target.getTargets");
+    let expected = [
+        (
+            "Target.createTarget",
+            json!({ "url": HOME_URL, "newWindow": true, "background": true }),
+        ),
+        ("Target.activateTarget", json!({ "targetId": "tab-1" })),
+        // Not the service worker, which isn't a tab.
+        ("Target.closeTarget", json!({ "targetId": "restored" })),
+    ];
+    assert_eq!(calls, expected.map(|(name, params)| (name.into(), params)));
 }
 
 #[tokio::test]
@@ -61,30 +75,51 @@ async fn an_app_opens_even_if_the_home_page_cannot_close() {
 }
 
 #[tokio::test]
-async fn pressing_home_stops_an_app_or_a_search_from_opening() {
-    for (command, slow_step, result) in [
-        (
-            json!({ "command": "open", "tile": "<b>Films</b>" }),
-            "closeIris",
-            json!(true),
-        ),
-        (
-            json!({ "command": "search", "query": "films" }),
-            "search",
-            json!({ "navigate": "https://example.com/films" }),
-        ),
+async fn home_and_back_stop_an_app_or_a_search_from_opening() {
+    let open = json!({ "command": "open", "tile": "<b>Films</b>" });
+    let search = json!({ "command": "search", "query": "films" });
+    let found = json!({ "navigate": "https://example.com/films" });
+    for (command, slow_step, result, stop, stopped) in [
+        (&open, "closeIris", json!(true), "home", "opened"),
+        (&open, "closeIris", json!(true), "back", "done"),
+        (&search, "search", found, "home", "opened"),
     ] {
         let (iris, browser) = iris_with_tv().await;
+        browser.answer("Page.getNavigationHistory", history(0));
         browser.answer_late(slow_step, result, Duration::from_millis(300));
         browser.answer("reopenIris", json!(true));
-        let (first, home) = tokio::join!(iris.command(command), async {
+        let (first, second) = tokio::join!(iris.command(command.clone()), async {
             sleep(Duration::from_millis(100)).await;
-            iris.command(json!({ "command": "home" })).await
+            iris.command(json!({ "command": stop })).await
         });
-        assert_eq!(first, Ok(json!("done")), "{slow_step}");
-        assert_eq!(home, Ok(json!("opened")));
-        assert!(loaded(&browser).is_empty(), "{slow_step}");
+        assert_eq!(first, Ok(json!("done")), "{slow_step}, {stop}");
+        assert_eq!(second, Ok(json!(stopped)));
+        assert!(loaded(&browser).is_empty(), "{slow_step}, {stop}");
     }
+}
+
+#[tokio::test]
+async fn home_stops_an_app_that_is_already_loading() {
+    let (iris, browser) = iris_with_tv().await;
+    let aborted = json!({ "errorText": "net::ERR_ABORTED" });
+    browser.answer_late("Page.navigate", aborted, Duration::from_millis(300));
+    browser.answer("reopenIris", json!(true));
+    let open = json!({ "command": "open", "tile": "<b>Films</b>" });
+    let (open, home) = tokio::join!(iris.command(open), async {
+        sleep(Duration::from_millis(100)).await;
+        iris.command(json!({ "command": "home" })).await
+    });
+    assert_eq!((open, home), (Ok(json!("done")), Ok(json!("opened"))));
+    assert_eq!(browser.take("Page.stopLoading").len(), 1);
+}
+
+#[tokio::test]
+async fn an_app_opens_even_if_the_home_page_is_stuck() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer_late("closeIris", json!(true), Duration::from_mins(1));
+    let open = iris.command(json!({ "command": "open", "tile": "<b>Films</b>" }));
+    let status = timeout(Duration::from_secs(5), open).await.unwrap();
+    assert_eq!(status, Ok(json!("opened")));
 }
 
 #[tokio::test]
@@ -120,7 +155,12 @@ async fn back_stops_at_the_home_page() {
 
     browser.answer("Page.getNavigationHistory", history(0));
     assert_eq!(iris.command(back).await, Ok(json!("done")));
-    assert!(entries(&browser).is_empty());
+    let calls = browser.take_calls();
+    // The home page may have been closing for an app.
+    let script = calls.last().unwrap().1["expression"].as_str().unwrap();
+    assert!(script.contains("reopenIris"));
+    let left = |(method, _): &Call| method == "Page.navigateToHistoryEntry";
+    assert!(!calls.iter().any(left));
 }
 
 #[tokio::test]
@@ -162,6 +202,40 @@ async fn only_actions_that_can_start_a_video_count_as_the_users_own() {
         assert_eq!(evaluated.len(), 1, "{action}");
         assert_eq!(evaluated[0]["userGesture"], expected, "{action}");
     }
+}
+
+#[tokio::test]
+async fn setting_or_restoring_the_volume_counts_as_the_users_own() {
+    let (iris, browser) = iris_with_tv().await;
+    let gestures = |browser: &FakeBrowser| -> Vec<Value> {
+        let evaluated = browser.take("Runtime.evaluate").into_iter();
+        evaluated
+            .map(|mut params| params["userGesture"].take())
+            .collect()
+    };
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(gestures(&browser), [false]);
+    browser.answer("get_audio", json!({ "level": 50, "muted": true }));
+    let volume_up = json!({ "command": "volume_up" });
+    iris.command(volume_up).await.unwrap();
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(gestures(&browser), [false, true, true]);
+}
+
+#[tokio::test]
+async fn volume_changes_from_two_phones_take_turns() {
+    let (iris, browser) = iris_with_tv().await;
+    let audio = json!({ "level": 50, "muted": false });
+    browser.answer_late("get_audio", audio, Duration::from_millis(100));
+    let volume_up = || iris.command(json!({ "command": "volume_up" }));
+    let (first, second) = tokio::join!(volume_up(), volume_up());
+    assert!(first.is_ok() && second.is_ok());
+    let evaluated = browser.take("Runtime.evaluate").into_iter();
+    // Only setting the volume counts as the user's own action.
+    let is_setting: Vec<_> = evaluated
+        .map(|params| params["userGesture"] == true)
+        .collect();
+    assert_eq!(is_setting, [false, true, false, true]);
 }
 
 #[tokio::test]

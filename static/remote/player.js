@@ -27,9 +27,14 @@ scrub.addEventListener("input", () => {
   showTimes();
 });
 
+// If the slider ends up where it was, this is all that happens.
+for (const name of ["pointerup", "pointercancel"]) scrub.addEventListener(name, () => { scrubbing = false; });
+
 // Calls `seek` with a time in seconds once the slider is let go.
 export function onSeek(seek) {
   scrub.addEventListener("change", async () => {
+    // Until the video has moved, its old position would pull the slider back.
+    scrubbing = true;
     await seek(Number(scrub.value));
     scrubbing = false;
   });

@@ -85,7 +85,8 @@ async function openTab({ send, listeners }, onEvent) {
     return true;
   };
   const resize = (size) => command("Emulation.setDeviceMetricsOverride", { deviceScaleFactor: 1, mobile: false, ...size });
-  return { command, evaluate, run, waitFor, resize };
+  const close = () => send("Target.disposeBrowserContext", { browserContextId });
+  return { command, evaluate, run, waitFor, resize, close };
 }
 
 export async function launchChrome() {

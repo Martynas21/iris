@@ -101,8 +101,14 @@ export function showRows(rows) {
   }
 }
 
+// Draws the menus again even if the TV's haven't changed, since the phone's own have.
+export function forgetMenus() {
+  shown.delete("playerMenus");
+  shown.delete("detailMenus");
+}
+
 // Forgets everything drawn, for a new page.
-export function forget() {
+export function forgetAll() {
   buttons.clear();
   sections.clear();
   shown.clear();

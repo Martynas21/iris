@@ -8,7 +8,8 @@ async function request(path, options) {
   return undefined;
 }
 
-export const readPage = () => request("/api/page");
+// Browsers make a request that they might cache wait for an earlier one, which can be slow.
+export const readPage = () => request("/api/page", { cache: "no-store" });
 
 export const send = (command) =>
   request("/api/command", {

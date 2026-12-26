@@ -3,7 +3,7 @@
 import { readPage, send } from "./api.js";
 import { onSeek, showPlayer } from "./player.js";
 import { onTap, sendMoves } from "./touchpad.js";
-import { choice, find, forget, show, showActions, showImage, showMenus, showRows } from "./view.js";
+import { choice, find, forgetAll, forgetMenus, show, showActions, showImage, showMenus, showRows } from "./view.js";
 
 const status = find("#status");
 let quiet;
@@ -30,6 +30,7 @@ async function run(command) {
     if (!response) return;
     if (response.ok) say(describe((await response.json()).status));
     else say(await response.text(), 5000);
+    if (command.command === "select") forgetMenus();
     await refresh();
   } catch {
     say("Iris isn't running", 5000);
@@ -53,35 +54,49 @@ find("#search").addEventListener("submit", (event) => {
 });
 
 onSeek((seconds) => run({ command: "seek", seconds }));
-onTap(() => run({ command: "tap" }));
+onTap(send, () => run({ command: "tap" }));
 
+// A page can fail to answer while it loads, so the tiles only return once it keeps failing.
+const MAX_FAILURES = 3;
+// How far each page was scrolled.
 const places = new Map();
+// Where to scroll to, once there are enough rows.
+let place;
 let page = "";
+let reads = 0;
+let failures = 0;
 let scrolledByHand = false;
 let sentCard = "";
 let touchpad = false;
 
 async function refresh() {
   if (document.hidden) return;
+  const read = ++reads;
   const response = await readPage();
   if (!response) return;
-  if (!response.ok) {
-    find("#tiles").hidden = false;
+  const latest = response.ok && (await response.json());
+  // Answers can overtake each other.
+  if (read !== reads) return;
+  if (!latest) {
+    failures++;
+    if (!page || failures >= MAX_FAILURES) find("#tiles").hidden = false;
     return;
   }
-  const { home, url, searchable, sections: links, rows, details, player } = await response.json();
+  failures = 0;
+  const { home, url, searchable, sections: links, rows, details, player } = latest;
   const moved = url !== page;
   if (moved) {
-    places.set(page, scrollY);
+    places.set(page, place ?? scrollY);
     if (home) {
       places.clear();
       query.value = "";
       touchpad = false;
     }
     page = url;
+    place = places.get(url) ?? 0;
     scrolledByHand = false;
     sentCard = "";
-    forget();
+    forgetAll();
   }
 
   find("#tiles").hidden = !home;
@@ -108,7 +123,10 @@ async function refresh() {
     show("detailActions", details.actions, (actions) => showActions(box, actions));
     show("detailMenus", details.menus, (menus) => showMenus(box, menus));
   }
-  if (moved) scrollTo(0, places.get(url) ?? 0);
+  if (place !== undefined) {
+    if (!scrolledByHand) scrollTo(0, place);
+    if (scrolledByHand || Math.abs(scrollY - place) < 2) place = undefined;
+  }
 }
 
 async function follow() {
@@ -124,6 +142,7 @@ async function follow() {
 
 find("#pad").addEventListener("click", () => {
   touchpad = !touchpad;
+  place = undefined;
   scrollTo(0, 0);
   refresh().catch(() => {});
 });

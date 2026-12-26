@@ -7,12 +7,6 @@ const moves = { x: 0, y: 0, scroll: 0 };
 const touches = new Map();
 let dragged = false;
 let fingers = 0;
-let tap = () => {};
-
-export function onTap(callback) {
-  tap = callback;
-}
-
 pad.addEventListener("pointerdown", (event) => {
   pad.setPointerCapture(event.pointerId);
   if (!touches.size) { dragged = false; fingers = 0; }
@@ -35,12 +29,12 @@ pad.addEventListener("pointermove", (event) => {
 });
 const lift = (event) => {
   touches.delete(event.pointerId);
-  if (event.type === "pointerup" && !touches.size && !dragged && fingers === 1) tap();
+  if (event.type === "pointerup" && !touches.size && !dragged && fingers === 1) pad.dispatchEvent(new Event("tap"));
 };
 pad.addEventListener("pointerup", lift);
 pad.addEventListener("pointercancel", lift);
-// Sends what the fingers did since the last time, as one move.
-export async function sendMoves(send) {
+
+async function sendLatest(send) {
   if (moves.x || moves.y) {
     const { x, y } = moves;
     moves.x = moves.y = 0;
@@ -51,4 +45,16 @@ export async function sendMoves(send) {
     moves.scroll = 0;
     await send({ command: "scroll", by });
   }
+}
+
+let sending = Promise.resolve();
+// Sends what the fingers did since the last time, as one move, after any that are still on their way.
+export function sendMoves(send) {
+  sending = sending.catch(() => {}).then(() => sendLatest(send));
+  return sending;
+}
+
+// Taps once the pointer is where the fingers left it.
+export function onTap(send, tap) {
+  pad.addEventListener("tap", () => sendMoves(send).then(tap, tap));
 }

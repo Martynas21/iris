@@ -11,8 +11,7 @@ import { launchChrome } from "./support/chrome.mjs";
 import { assetType, readAsset, renderTemplate } from "./support/template.mjs";
 
 const TABS = 6;
-// Enough for a slow CI runner, which takes about two minutes.
-const TIME_LIMIT = 300_000;
+const TIME_LIMIT = 120_000;
 const WIDTH = 1920;
 const HEIGHT = 1080;
 const SCREEN = { width: WIDTH, height: HEIGHT };

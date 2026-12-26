@@ -15,10 +15,10 @@
     flex-direction: column;
     background: #101217;
     color: #f3f1ec;
-    font-family: system-ui, sans-serif;
+    font-family: "Avenir Next", Avenir, system-ui, sans-serif;
   }
   h1, h2, p { margin: 0; overflow-wrap: anywhere; }
-  h1 { font-size: 1.375rem; }
+  h1 { font-size: 1.5rem; line-height: 1.2; font-weight: 600; letter-spacing: -0.015em; }
   h2 { font-size: 1.125rem; }
   button, select {
     min-height: 3.5rem;
@@ -53,17 +53,32 @@
   #sections { margin: 0; padding: 0 1rem; display: flex; gap: 0.5rem; overflow-x: auto; scrollbar-width: none; }
   #sections button { flex: none; min-height: 2.75rem; padding: 0 1rem; }
 
-  #player, #details { display: grid; gap: 0.75rem; }
+  #player, #details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
   :is(#player, #details) img { width: 100%; aspect-ratio: 16 / 9; border-radius: 0.75rem; object-fit: cover; background: #252a35; }
   #details p { line-height: 1.45; }
-  #subtitle { color: #a9afbd; }
-  #position { width: 100%; height: 2.75rem; margin: 0; accent-color: #f3f1ec; touch-action: none; }
-  #times { display: flex; justify-content: space-between; color: #a9afbd; font-variant-numeric: tabular-nums; }
+  #subtitle { min-height: 0; margin-top: 0.125rem; padding: 0; border-radius: 0.25rem; background: none; color: #a9afbd; font-weight: 500; text-align: left; }
+  #subtitle[data-card] { min-height: 3rem; margin: -0.375rem 0; }
+  #subtitle[data-card]::after { content: ""; display: inline-block; width: 0.4em; height: 0.4em; margin-left: 0.4em; border: solid; border-width: 1.5px 1.5px 0 0; rotate: 45deg; translate: 0 -0.1em; }
+  #subtitle[data-card]:active { color: #f3f1ec; }
+  #position { --track: linear-gradient(to right, #f3f1ec var(--played, 0%), #333945 0); appearance: none; display: block; width: 100%; height: 3rem; margin: 0; background: none; touch-action: none; }
+  #position::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--track); }
+  #position::-moz-range-track { height: 4px; border-radius: 2px; background: var(--track); }
+  #position::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #f3f1ec; transition: scale 0.15s; }
+  #position::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #f3f1ec; transition: scale 0.15s; }
+  #position:active::-webkit-slider-thumb { scale: 1.6; }
+  #position:active::-moz-range-thumb { scale: 1.6; }
+  #times { margin-top: -0.625rem; font-size: 0.8125rem; font-weight: 500; display: flex; justify-content: space-between; color: #a9afbd; font-variant-numeric: tabular-nums; }
+  .actions:empty, .menus:empty { display: none; }
   .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
   .actions .main { grid-column: 1 / -1; min-height: 4.5rem; font-size: 1.25rem; }
-  .menus { display: grid; gap: 0.5rem; }
-  .menus label { display: grid; grid-template-columns: 6rem 1fr; align-items: center; gap: 0.75rem; }
-  .menus select { min-width: 0; width: 100%; padding: 0 0.75rem; }
+  .menus { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .menus label { position: relative; display: flex; align-items: center; gap: 0.5rem; max-width: 100%; min-height: 3rem; padding: 0 1rem; border: 1px solid #333945; border-radius: 1.5rem; font-size: 0.9375rem; }
+  .menus label:active { background: #252a35; }
+  .menus label:has(:focus-visible) { outline: 3px solid #f3f1ec; outline-offset: 2px; }
+  .menus span { flex: none; color: #a9afbd; }
+  .menus b { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .menus svg { flex: none; width: 0.75rem; color: #a9afbd; }
+  .menus select { position: absolute; inset: 0; width: 100%; opacity: 0; }
 
   #rows { margin: 0; display: grid; gap: 1.75rem; }
   #rows section { min-width: 0; display: grid; gap: 0.75rem; }
@@ -73,6 +88,8 @@
   .cards button { min-width: 0; min-height: 0; padding: 0; background: none; font-size: 0.875rem; text-align: left; align-self: start; }
   .cards button:active { opacity: 0.6; }
   .cards img { display: block; width: 100%; aspect-ratio: 16 / 9; margin-bottom: 0.5rem; border-radius: 0.5rem; object-fit: cover; background: #252a35; }
+  .cards img:not([src]):is([data-card^="screen:"] > *) { display: none; }
+  .cards button[data-card^="screen:"]:not(:has(img[src])) { min-height: 3.5rem; padding: 0.5rem 1rem; background: #252a35; }
   .cards span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; line-height: 1.35; }
   .cards small { display: block; margin-top: 0.25rem; overflow: hidden; color: #a9afbd; font-size: 0.8125rem; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -94,15 +111,57 @@
     position: sticky;
     bottom: 0;
     display: grid;
-    grid-template-columns: repeat(12, 1fr);
-    gap: 0.5rem;
-    padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
-    background: #101217;
-    border-top: 1px solid #252a35;
+    gap: 0.875rem;
+    padding: 1rem 1rem calc(0.375rem + env(safe-area-inset-bottom));
+    border-radius: 1.75rem 1.75rem 0 0;
+    background: #1b1f28;
   }
-  #controls button { grid-column: span 4; }
-  #controls .quarter { grid-column: span 3; }
-  #status { grid-column: 1 / -1; min-height: 1.5em; line-height: 1.5; text-align: center; }
+  #controls button { background: none; }
+  svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  svg .solid { fill: currentColor; }
+  svg text { fill: currentColor; stroke: none; font-size: 7px; font-weight: 700; text-anchor: middle; }
+
+  /* Five fixed places, so that play stays in the middle when a video can't be skipped through. */
+  .transport { display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; justify-items: center; }
+  .transport button { grid-row: 1; width: 3.5rem; height: 3.5rem; display: grid; place-items: center; border-radius: 50%; }
+  .transport svg { width: 1.625rem; }
+  .transport .skip svg { width: 2.25rem; }
+  #fill { grid-column: 1; color: #a9afbd; }
+  .skip.back { grid-column: 2; }
+  #controls #play { grid-column: 3; width: 4.75rem; height: 4.75rem; background: #f3f1ec; color: #101217; }
+  #play svg { width: 2.25rem; }
+  .skip.forward { grid-column: 4; }
+  #next { grid-column: 5; color: #a9afbd; }
+  #play:not([data-paused]) .paused, #play[data-paused] .playing { display: none; }
+  .transport button { transition: scale 0.25s; }
+  .transport button:active { scale: 0.92; transition-duration: 0s; }
+  .skip g { transform-origin: 12px 13px; transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .skip:active g { transition-duration: 0s; }
+  .skip.back:active g { transform: rotate(-50deg); }
+  .skip.forward:active g { transform: rotate(50deg); }
+
+  .volume { display: grid; grid-template-columns: 1fr 5rem 1fr; border-radius: 1.75rem; background: #282d39; }
+  .volume button { min-height: 3.25rem; display: grid; place-items: center; border-radius: 1.75rem; }
+  .volume svg { width: 1.5rem; }
+  #controls .volume button:active { background: #394152; }
+  #controls #mute[aria-pressed="true"] { background: #f3f1ec; color: #101217; }
+  #mute[aria-pressed="true"] .waves, #mute[aria-pressed="false"] .cross { display: none; }
+
+  .places { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .places button { min-height: 3rem; display: flex; align-items: center; justify-content: center; gap: 0.5rem; color: #a9afbd; font-size: 0.875rem; }
+  .places svg { width: 1.25rem; }
+  .places button:active, .places [aria-pressed="true"] { color: #f3f1ec; }
+  #controls .places [aria-pressed="true"] { background: #282d39; }
+  #controls > :not(:has(button:not([hidden]))):not(#status) { display: none; }
+  #controls:not(:has(button:not([hidden]))) { padding: 0; }
+
+  #status { position: absolute; bottom: calc(100% + 0.75rem); left: 50%; translate: -50% 0; width: max-content; max-width: calc(100% - 2rem); padding: 0.5rem 1rem; border-radius: 1.25rem; background: #f3f1ec; color: #101217; font-size: 0.875rem; font-weight: 600; text-align: center; opacity: 0; pointer-events: none; transition: opacity 0.25s; }
+  #status.on { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+    .transport button:active { scale: none; }
+    .skip:active g { transform: none !important; }
+  }
 </style>
 </head>
 <body>
@@ -119,7 +178,7 @@
 <div id="sections" hidden></div>
 <div id="player" hidden>
 <img alt="" referrerpolicy="no-referrer">
-<div><h1></h1><p id="subtitle"></p></div>
+<div><h1></h1><button id="subtitle"></button></div>
 <div id="scrub">
 <input id="position" type="range" min="0" step="1" aria-label="Position">
 <div id="times"><span></span><span></span></div>
@@ -138,20 +197,35 @@
 </main>
 <div id="controls">
 <p id="status" role="status"></p>
-<button data-command="skip" data-seconds="-10" data-needs="seek" aria-label="Back 10 seconds">−10 s</button>
-<button data-command="play_pause" data-needs="player" class="main" id="play">Play/Pause</button>
-<button data-command="skip" data-seconds="10" data-needs="seek" aria-label="Forward 10 seconds">+10 s</button>
-<button data-command="volume_down" data-needs="player" aria-label="Volume down">Vol −</button>
-<button data-command="mute" data-needs="player" id="mute">Mute</button>
-<button data-command="volume_up" data-needs="player" aria-label="Volume up">Vol +</button>
-<button data-command="back" data-needs="app">Back</button>
-<button data-command="home" data-needs="app">Home</button>
-<button data-needs="app" id="pad" aria-pressed="false">Touchpad</button>
+<div class="transport">
+<button data-command="select" data-card="fill" id="fill" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path class="out" d="M4 9V5h5M20 9V5h-5M4 15v4h5M20 15v4h-5"/></svg></button>
+<button data-command="skip" data-seconds="-10" data-needs="seek" class="skip back" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><g><path d="M12 5a8 8 0 1 1-8 8M15 2l-3 3 3 3"/></g><text x="12" y="15.6">10</text></svg></button>
+<button data-command="play_pause" data-needs="player" id="play" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="paused solid" d="M8 5.5v13l10.5-6.5z"/><path class="playing solid" d="M7.5 6h2v12h-2zM14.5 6h2v12h-2z"/></svg></button>
+<button data-command="skip" data-seconds="10" data-needs="seek" class="skip forward" aria-label="Forward 10 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><g><path d="M12 5a8 8 0 1 0 8 8M9 2l3 3-3 3"/></g><text x="12" y="15.6">10</text></svg></button>
+<button data-command="select" data-card="next" id="next" aria-label="Next video" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M6 6v12l9-6z"/><path d="M18.5 6v12"/></svg></button>
+</div>
+<div class="volume">
+<button data-command="volume_down" data-needs="player" aria-label="Volume down"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+<button data-command="mute" data-needs="player" id="mute" aria-label="Mute" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M4 9.5v5h3l4.5 4v-13L7 9.5z"/><path class="waves" d="M15 9.5a3.5 3.5 0 0 1 0 5M17.5 7a7 7 0 0 1 0 10"/><path class="cross" d="M15.5 9.5l5 5M20.5 9.5l-5 5"/></svg></button>
+<button data-command="volume_up" data-needs="player" aria-label="Volume up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg></button>
+</div>
+<div class="places">
+<button data-command="back" data-needs="app"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg>Back</button>
+<button data-command="home" data-needs="app"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 11L12 4.5l7.5 6.5v8.5h-15z"/></svg>Home</button>
+<button data-needs="app" id="pad" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M3.5 14.5h17M12 14.5V19"/></svg>Touchpad</button>
+</div>
 </div>
 <script>
   const find = (selector, parent = document) => parent.querySelector(selector);
   const make = (name, text = "") => Object.assign(document.createElement(name), { textContent: text });
   const status = find("#status");
+  let quiet;
+  function say(text, stay = 1500) {
+    clearTimeout(quiet);
+    if (text) status.textContent = text;
+    status.classList.toggle("on", Boolean(text));
+    quiet = setTimeout(() => status.classList.remove("on"), stay);
+  }
   const labels = {
     opened: "Opened",
     playing: "Playing",
@@ -168,14 +242,14 @@
     body: JSON.stringify(command),
   });
   async function run(command) {
-    status.textContent = "Sending…";
     try {
       const response = await send(command);
       if (response.status === 401) return location.reload();
-      status.textContent = response.ok ? describe((await response.json()).status) : await response.text();
+      if (response.ok) say(describe((await response.json()).status));
+      else say(await response.text(), 5000);
       await refresh();
     } catch {
-      status.textContent = "Iris isn't running";
+      say("Iris isn't running", 5000);
     }
   }
   document.addEventListener("click", (event) => {
@@ -205,6 +279,7 @@
   function showTimes() {
     const [now, end] = find("#times").children;
     now.textContent = time(scrub.value);
+    scrub.style.setProperty("--played", `${(scrub.value / scrub.max) * 100 || 0}%`);
     end.textContent = time(scrub.max);
     scrub.setAttribute("aria-valuetext", time(scrub.value));
   }
@@ -231,7 +306,7 @@
   function showActions(parent, actions) {
     find(".actions", parent).replaceChildren(...actions.map((action) => {
       const button = choice(action);
-      if (action.id === "play") button.className = "main";
+      if (["play", "skip_ad"].includes(action.id)) button.className = "main";
       return button;
     }));
   }
@@ -246,7 +321,10 @@
       }
       select.append(...menu.options.map((option) => new Option(option.title, option.id, option.on, option.on)));
       const label = make("label");
-      label.append(make("span", menu.title), select);
+      const value = make("b", select.selectedOptions[0].text);
+      select.addEventListener("change", () => { value.textContent = select.selectedOptions[0].text; });
+      label.append(make("span", menu.title), value, select);
+      value.insertAdjacentHTML("afterend", '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>');
       return label;
     }));
   }
@@ -340,7 +418,6 @@
     find("#tiles").hidden = !home;
     find("#touchpad").hidden = !touchpad;
     find("#pad").setAttribute("aria-pressed", touchpad);
-    find("#pad").classList.toggle("main", touchpad);
     find("#search").hidden = touchpad || !searchable || Boolean(details);
     find("#sections").hidden = touchpad || !links.length || Boolean(details || player);
     find("#player").hidden = touchpad || !player;
@@ -349,22 +426,33 @@
     const has = { app: !home, player: Boolean(player), seek: Boolean(player?.seekable) };
     for (const button of document.querySelectorAll("[data-needs]")) button.hidden = !has[button.dataset.needs];
 
+    for (const id of ["next", "fill"]) find(`#${id}`).hidden = !player?.actions.some((action) => action.id === id);
+
     show("sections", links, (links) => find("#sections").replaceChildren(...links.map(choice)));
     show("rows", rows, showRows);
     if (player) {
       const box = find("#player");
       find("h1", box).textContent = player.title;
       showImage(box, player.image);
-      find("#subtitle").textContent = player.subtitle;
+      const known = new Map(player.actions.map((action) => [action.id, action]));
+      const subtitle = find("#subtitle");
+      subtitle.textContent = player.subtitle;
+      const linked = known.has("channel") && player.subtitle !== "Ad";
+      subtitle.disabled = !linked;
+      if (linked) Object.assign(subtitle.dataset, { command: "select", card: "channel" });
+      else { delete subtitle.dataset.command; delete subtitle.dataset.card; }
       find("#scrub").hidden = !player.seekable;
-      find("#play").textContent = player.paused ? "Play" : "Pause";
-      find("#mute").textContent = player.muted ? "Unmute" : "Mute";
+      find("#play").toggleAttribute("data-paused", player.paused);
+      find("#play").ariaLabel = player.paused ? "Play" : "Pause";
+      find("#mute").setAttribute("aria-pressed", player.muted);
+      find("#fill").ariaLabel = known.get("fill")?.title ?? "";
+      find("#fill path").setAttribute("d", known.get("fill")?.title === "Show the page" ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5");
       if (!scrubbing) {
         scrub.max = Math.round(player.duration);
         scrub.value = Math.round(player.position);
         showTimes();
       }
-      show("playerActions", player.actions, (actions) => showActions(box, actions));
+      show("playerActions", player.actions.filter(({ id }) => !["next", "channel", "fill"].includes(id)), (actions) => showActions(box, actions));
       show("playerMenus", player.menus, (menus) => showMenus(box, menus));
     }
     if (details) {

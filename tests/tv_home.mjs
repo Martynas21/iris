@@ -223,7 +223,7 @@ async function openPage(chrome) {
       await command("Emulation.setLocaleOverride", {});
       await command("Emulation.setLocaleOverride", { locale });
       await command("Emulation.setEmulatedMedia", {
-        features: [{ name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "" }],
+        features: [{ name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "no-preference" }],
       });
       await command("Page.navigate", { url });
       const ready = await waitFor(

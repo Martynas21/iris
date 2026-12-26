@@ -23,6 +23,10 @@
     return links;
   },
 
+  known() {
+    return [...this.links().values()];
+  },
+
   read() {
     const links = this.links();
     const elements = new Set(links.values());

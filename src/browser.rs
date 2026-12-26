@@ -29,7 +29,9 @@ const PAGE: &str = concat!(
     include_str!("sites/youtube.js"),
     ",",
     include_str!("sites/netflix.js"),
-    "])"
+    "],",
+    include_str!("screen.js"),
+    ")"
 );
 
 const VOLUME_STEP: u8 = 10;

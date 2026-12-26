@@ -32,8 +32,11 @@
     return rows;
   },
 
-  profiles: () =>
-    new Map([...document.querySelectorAll(".profile-link")].map((link, index) => [`profile:${index}`, link])),
+  // Netflix has two versions of its "Who's watching?" page.
+  profiles() {
+    const profiles = document.querySelectorAll('.profile-link, [data-uia^="profile-selector+tile"]');
+    return new Map([...profiles].map((profile, index) => [`profile:${index}`, profile]));
+  },
 
   episodes() {
     const episodes = this.modal()?.querySelectorAll(".episode-item") ?? [];
@@ -76,7 +79,8 @@
 
     const profiles = [...this.profiles()].map((profile) => card(profile));
     if (profiles.length && /^\/(browse|ProfilesGate)/.test(location.pathname) && !this.rows().size) {
-      return { rows: [{ title: "Who's watching?", strip: false, cards: profiles }] };
+      // Nothing else opens until someone picks a profile.
+      return { searchable: false, sections: [], rows: [{ title: "Who's watching?", strip: false, cards: profiles }] };
     }
 
     const modal = this.modal();
@@ -115,6 +119,11 @@
         cards: [...links].map((link) => card(link)),
       })),
     };
+  },
+
+  known() {
+    if (this.modal()) return [...this.modalButtons().values()].map(({ element }) => element);
+    return [...this.rows().values()].flatMap(({ links }) => [...links.values()]);
   },
 
   playerButtons() {

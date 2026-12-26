@@ -1,4 +1,14 @@
-(action, text, sites) => {
+(action, text, sites, openScreen) => {
+  // How long a page gets to show something that its site's script knows.
+  const PATIENCE = 2000;
+  // Sites change, and what still works shouldn't break along with what doesn't.
+  const attempt = (task) => {
+    try {
+      return task();
+    } catch (error) {
+      console.warn("Iris:", error);
+    }
+  };
   const site = sites.find((site) => site.host === location.hostname);
   const video = [...document.querySelectorAll("video")]
     .filter((video) => video.offsetWidth > innerWidth / 3)
@@ -22,9 +32,24 @@
       video.volume = level / 100;
       video.muted = muted;
     },
-    ...site?.player?.(video),
+    ...attempt(() => site?.player?.(video)),
   };
   const watching = Boolean(player) && (site?.watching?.() ?? true);
+
+  const screen = () => openScreen(attempt(() => site?.known()) ?? [], watching);
+  // Lists whatever is on the screen when the site's script finds nothing, or a popup is in the way.
+  const fallback = (page) => {
+    const isKnown = site && (watching || page.details || page.rows?.length);
+    const current = screen();
+    if (isKnown && !current.isBlocked()) {
+      window.irisStuck = undefined;
+      return {};
+    }
+    if (window.irisStuck?.url !== location.href) window.irisStuck = { url: location.href, since: Date.now() };
+    if (Date.now() - window.irisStuck.since < PATIENCE) return {};
+    const cards = current.cards();
+    return cards.length ? { details: null, rows: [{ title: "On the TV", strip: false, cards }] } : {};
+  };
 
   const pointer = () => {
     window.irisPointer ??= { x: innerWidth / 2, y: innerHeight / 2 };
@@ -52,13 +77,15 @@
         player.setAudio(remembered.level, remembered.muted);
         window.irisAudio = true;
       }
+      const page = attempt(() => site?.read()) ?? {};
       return {
         url: location.href,
         searchable: Boolean(site),
         sections: site?.sections.map(({ id, title }) => ({ id, title })) ?? [],
         rows: [],
         details: null,
-        ...site?.read(),
+        ...page,
+        ...attempt(() => fallback(page)),
         player: watching ? player : null,
       };
     },
@@ -86,6 +113,7 @@
     },
     search: () => (site ? { navigate: site.search(text) } : { done: "no_card" }),
     select() {
+      if (text.startsWith("screen:")) return screen().find(text) ?? { done: "no_card" };
       const section = site?.sections.find((section) => section.id === text);
       if (section) return { navigate: section.url };
       const target = site?.find(text);

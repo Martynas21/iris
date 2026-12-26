@@ -1,0 +1,59 @@
+# Iris
+
+A TV interface for a second display. Iris opens a browser with a home page for the TV, and turns
+your phone into its remote control: open apps, browse and search them, control the video, or move
+the pointer with a touchpad. YouTube and Netflix are understood best. On other sites the remote
+lists whatever can be clicked on the screen.
+
+Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.
+
+## Use
+
+```sh
+cargo install --path .
+iris run    # in this folder, where iris.toml is
+```
+
+Iris asks which browser to use and remembers the answer. Then scan the code on the TV with a phone
+on the same Wi-Fi. On the computer itself, the remote is at <http://localhost:7777/rc>.
+
+While Iris runs, `iris open <tile>`, `iris play-pause` and `iris pair` control it from a terminal.
+
+The settings are in `iris.toml` in the current folder. `--config` picks another file.
+
+| Setting       | Meaning                                                              |
+| ------------- | -------------------------------------------------------------------- |
+| `server_port` | The port for the TV's home page and the remote                       |
+| `debug_port`  | The port through which Iris controls the browser                     |
+| `tiles`       | The apps on the home page, each with a `name` and a `url`            |
+| `theme`       | The landscape on the home page: `"hills"` (default) or `"sea"`       |
+| `browser`     | The browser to use, instead of asking                                |
+| `profile_dir` | Where browser profiles and paired phones are kept, instead of in `~/Library/Application Support/Iris/profiles` |
+
+## How it works
+
+```text
+phone ──HTTP──▶ server ──▶ browser::Session ──DevTools──▶ TV tab
+                  │                                          │
+                  └── access: this computer or a paired phone└── scripts/page.js: reads and controls the page
+```
+
+- `src/server` serves the pages in `templates` and `static`, and decides who may do what.
+- `src/browser` drives the TV's tab through the Chrome DevTools Protocol. `scripts` holds what runs
+  inside the page: `page.js` carries out an action, `youtube.js` and `netflix.js` know their sites,
+  and `screen.js` lists what can be clicked anywhere else.
+- `src/protocol.rs` is the JSON between the phone and the server.
+
+The browser's debugging port is open to other programs on the same computer while Iris runs, so its
+profile is separate from your usual one.
+
+## Develop
+
+```sh
+cargo test                        # includes the server against a fake browser
+node --test "tests/*.test.mjs"    # the pages and scripts, in headless Chrome
+node tests/tv_home.mjs [folder]   # how the TV home page looks through the day, with screenshots
+```
+
+The browser tests need Node 22 or later and Google Chrome. Set `CHROME` if it isn't in
+`/Applications`.

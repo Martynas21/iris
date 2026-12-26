@@ -1,28 +1,56 @@
+//! What phones and Iris say to each other, as JSON.
+
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+/// Something to do on the TV.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum TvCommand {
     Home,
     PlayPause,
-    Open { tile: String },
+    Open {
+        tile: String,
+    },
     VolumeUp,
     VolumeDown,
     Mute,
     Back,
     ShowPairing,
-    Select { card: String },
-    ScrollTo { card: String },
-    Search { query: String },
-    Seek { seconds: f64 },
-    Skip { seconds: f64 },
-    Point { x: f64, y: f64 },
+    Select {
+        card: String,
+    },
+    ScrollTo {
+        card: String,
+    },
+    Search {
+        query: String,
+    },
+    /// Moves to a time from the start of the video.
+    Seek {
+        seconds: f64,
+    },
+    /// Moves forward, or back if it's negative.
+    Skip {
+        seconds: f64,
+    },
+    /// Moves the pointer, by fractions of the screen's width.
+    Point {
+        x: f64,
+        y: f64,
+    },
     Tap,
-    Scroll { by: f64 },
+    /// Scrolls under the pointer, by a fraction of the screen's height.
+    Scroll {
+        by: f64,
+    },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// What the TV shows, as far as a phone needs to know.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Page {
+    /// Whether this is Iris's own home page. The page itself doesn't know.
     #[serde(default)]
     pub home: bool,
     pub url: String,
@@ -33,20 +61,21 @@ pub struct Page {
     pub player: Option<Player>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Action {
     pub id: String,
     pub title: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Row {
     pub title: String,
+    /// Whether the cards scroll sideways in a single line.
     pub strip: bool,
     pub cards: Vec<Card>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Card {
     pub id: String,
     pub title: String,
@@ -54,7 +83,7 @@ pub struct Card {
     pub image: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Details {
     pub title: String,
     pub image: String,
@@ -63,40 +92,43 @@ pub struct Details {
     pub menus: Vec<Menu>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Player {
     pub title: String,
     pub subtitle: String,
     pub image: String,
+    /// In seconds, like the duration.
     pub position: f64,
     pub duration: f64,
     pub paused: bool,
     pub seekable: bool,
+    /// The volume, from 0 to 100.
     pub level: u8,
     pub muted: bool,
     pub actions: Vec<Action>,
     pub menus: Vec<Menu>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Menu {
     pub title: String,
     pub options: Vec<MenuOption>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct MenuOption {
     pub id: String,
     pub title: String,
     pub on: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Outcome {
     pub status: Status,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// What became of a command.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Opened,
@@ -108,4 +140,36 @@ pub enum Status {
     Muted,
     Done,
     PairingShown,
+}
+
+/// The words for the command line.
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Opened => f.write_str("Opened"),
+            Self::Playing => f.write_str("Playing"),
+            Self::Paused => f.write_str("Paused"),
+            Self::NoVideo => f.write_str("No video on this page"),
+            Self::NoCard => f.write_str("That card is no longer on the TV"),
+            Self::Volume(level) => write!(f, "Volume {level}%"),
+            Self::Muted => f.write_str("Muted"),
+            Self::Done => f.write_str("Done"),
+            Self::PairingShown => f.write_str("The pairing code is on the TV."),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    #[test]
+    fn a_page_matches_the_example_that_the_scripts_are_tested_against() {
+        let example: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/page.json")).unwrap();
+        let page: Page = serde_json::from_value(example.clone()).unwrap();
+        assert_eq!(serde_json::to_value(page).unwrap(), example);
+    }
 }

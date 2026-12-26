@@ -1,37 +1,42 @@
+//! Pairs phones with a code shown on the TV, and remembers them.
+
 use std::{
     fs,
     io::ErrorKind,
     path::PathBuf,
     sync::Mutex,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use thiserror::Error;
+use time::OffsetDateTime;
 
 use crate::platform;
 
-const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
-const SHOW_TIME: Duration = Duration::from_secs(10 * 60);
-const LOCK_TIME: Duration = Duration::from_secs(60);
+const CODE_LIFETIME: Duration = Duration::from_mins(10);
+const LOCK_TIME: Duration = Duration::from_mins(1);
 const MAX_WRONG_CODES: u32 = 5;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Device {
     name: String,
     token_hash: String,
-    paired_at: String,
+    #[serde(with = "time::serde::rfc3339")]
+    paired_at: OffsetDateTime,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DeviceFile {
     #[serde(default)]
     devices: Vec<Device>,
 }
 
+#[derive(Debug)]
 struct Code {
     text: String,
     expires_at: Instant,
@@ -48,10 +53,10 @@ impl Code {
     }
 }
 
+#[derive(Debug)]
 struct State {
     code: Code,
     locked_until: Option<Instant>,
-    shown_until: Option<Instant>,
     devices: Vec<Device>,
 }
 
@@ -63,13 +68,18 @@ impl State {
     }
 }
 
-#[derive(Debug)]
+/// Why a phone wasn't paired, in words for whoever holds it.
+#[derive(Debug, Error)]
 pub enum PairError {
+    #[error("That code is wrong or has expired. Check the TV for the current one.")]
     WrongCode,
+    #[error("Too many wrong codes. Wait a minute, then enter the new code on the TV.")]
     Locked,
-    Storage(anyhow::Error),
+    #[error("Iris couldn't save this phone. See the terminal for details.")]
+    Storage(#[source] anyhow::Error),
 }
 
+#[derive(Debug)]
 pub struct Pairing {
     path: PathBuf,
     state: Mutex<State>,
@@ -90,30 +100,19 @@ impl Pairing {
             state: Mutex::new(State {
                 code: Code::new(Instant::now()),
                 locked_until: None,
-                shown_until: None,
                 devices: file.devices,
             }),
         })
     }
 
+    /// The code to show on the TV. It changes when it expires or is used.
     pub fn code(&self, now: Instant) -> String {
         let mut state = self.state.lock().unwrap();
         state.refresh_code(now);
         state.code.text.clone()
     }
 
-    pub fn show(&self, now: Instant) {
-        self.state.lock().unwrap().shown_until = Some(now + SHOW_TIME);
-    }
-
-    pub fn visible_code(&self, now: Instant) -> Option<String> {
-        let visible = {
-            let state = self.state.lock().unwrap();
-            state.devices.is_empty() || state.shown_until.is_some_and(|until| now < until)
-        };
-        visible.then(|| self.code(now))
-    }
-
+    /// Pairs a phone that sent the current code, and returns the token that identifies it.
     pub fn pair(&self, code: &str, name: &str, now: Instant) -> Result<String, PairError> {
         let mut state = self.state.lock().unwrap();
         if state.locked_until.is_some_and(|until| now < until) {
@@ -130,25 +129,27 @@ impl Pairing {
             return Err(PairError::Locked);
         }
 
-        let token = hex(&rand::random::<[u8; 32]>());
+        let token = hex::encode(rand::random::<[u8; 32]>());
         let mut devices = state.devices.clone();
         devices.push(Device {
             name: name.to_owned(),
             token_hash: hash(&token),
-            paired_at: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+            paired_at: OffsetDateTime::now_utc().truncate_to_second(),
         });
         let file = DeviceFile { devices };
         self.save(&file).map_err(PairError::Storage)?;
         state.devices = file.devices;
         state.code = Code::new(now);
-        state.shown_until = None;
         Ok(token)
     }
 
     pub fn is_paired(&self, token: &str) -> bool {
         let token_hash = hash(token);
         let state = self.state.lock().unwrap();
-        state.devices.iter().any(|d| d.token_hash == token_hash)
+        state
+            .devices
+            .iter()
+            .any(|device| device.token_hash == token_hash)
     }
 
     fn save(&self, file: &DeviceFile) -> Result<()> {
@@ -158,11 +159,7 @@ impl Pairing {
 }
 
 fn hash(token: &str) -> String {
-    hex(&Sha256::digest(token))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex::encode(Sha256::digest(token))
 }
 
 #[cfg(test)]
@@ -195,29 +192,6 @@ mod tests {
         assert!(pairing.is_paired(&token));
         assert!(!pairing.is_paired("made up"));
         assert_ne!(pairing.code(now), code);
-    }
-
-    #[test]
-    fn the_code_is_hidden_once_a_phone_is_paired_until_asked_for() {
-        let folder = TempDir::new().unwrap();
-        let pairing = pairing(&folder);
-        let now = Instant::now();
-        let code = pairing.visible_code(now).unwrap();
-        pairing.pair(&code, "First", now).unwrap();
-        assert_eq!(pairing.visible_code(now), None);
-
-        pairing.show(now);
-        assert!(
-            pairing
-                .visible_code(now + SHOW_TIME - Duration::from_secs(1))
-                .is_some()
-        );
-        assert_eq!(pairing.visible_code(now + SHOW_TIME), None);
-
-        pairing.show(now);
-        let code = pairing.visible_code(now).unwrap();
-        pairing.pair(&code, "Second", now).unwrap();
-        assert_eq!(pairing.visible_code(now), None);
     }
 
     #[test]
@@ -254,6 +228,42 @@ mod tests {
             Err(PairError::Locked)
         ));
         assert!(pairing.pair(&second, "Phone", now + LOCK_TIME).is_ok());
+    }
+
+    #[test]
+    fn a_phone_that_cannot_be_saved_is_not_paired() {
+        let folder = TempDir::new().unwrap();
+        let pairing = pairing(&folder);
+        // A file where the folder should be.
+        fs::write(folder.path().join("iris"), "").unwrap();
+        let now = Instant::now();
+        let code = pairing.code(now);
+        assert!(matches!(
+            pairing.pair(&code, "Phone", now),
+            Err(PairError::Storage(_))
+        ));
+        assert_eq!(pairing.code(now), code);
+    }
+
+    #[test]
+    fn devices_files_from_earlier_versions_still_load() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("devices.toml");
+        let device = format!(
+            "[[devices]]\nname = \"Phone\"\ntoken_hash = \"{}\"\npaired_at = \"2026-12-24T09:30:00Z\"\n",
+            hash("token")
+        );
+        fs::write(&path, device).unwrap();
+        assert!(Pairing::load(path).unwrap().is_paired("token"));
+    }
+
+    #[test]
+    fn a_damaged_devices_file_is_reported_rather_than_replaced() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("devices.toml");
+        fs::write(&path, "devices = 1").unwrap();
+        let error = Pairing::load(path).unwrap_err();
+        assert!(error.to_string().contains("devices.toml"));
     }
 
     #[test]

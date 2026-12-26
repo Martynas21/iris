@@ -1,0 +1,440 @@
+// Runs the script that reads the TV's pages against made-up pages in a real browser.
+// Usage: node --test tests/page.test.mjs
+
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { after, before, test } from "node:test";
+import { launchChrome } from "./support/chrome.mjs";
+
+const YOUTUBE = "https://www.youtube.com/watch?v=abcdefghijk";
+const NETFLIX = "https://www.netflix.com/browse";
+const OTHER = "https://app.example/";
+const FALLBACK = "On the TV";
+
+const source = (name) => readFile(new URL(`../src/browser/scripts/${name}`, import.meta.url), "utf8");
+const [script, youtube, netflix, screen] = await Promise.all(["page.js", "youtube.js", "netflix.js", "screen.js"].map(source));
+const PAGE = `(request) => (${script})(request, [${youtube},${netflix}],${screen})`;
+
+let chrome;
+let tab;
+let html = "";
+
+const act = (action, argument) => tab.evaluate(`(${PAGE})(${JSON.stringify({ action, argument })})`);
+async function read(audio = null) {
+  const page = await act("read", audio);
+  checkShape(page);
+  return page;
+}
+const titles = (page) => page.rows.flatMap((row) => row.cards.map((card) => card.title));
+const clicked = () => tab.evaluate("window.clicked");
+
+async function open(url, body) {
+  html = `<!doctype html><style>body { margin: 0 } button, a { display: inline-block; min-width: 80px; min-height: 30px }</style>${body}`;
+  await tab.command("Page.navigate", { url: "about:blank" });
+  await tab.command("Page.navigate", { url });
+  const isLoaded = await tab.waitFor((url) => location.href === url && document.readyState === "complete", 5000, url);
+  assert.ok(isLoaded, `${url} didn't load`);
+}
+
+// Iris rejects a whole page if anything in it is missing or has another type, so each one has to look
+// like the example, which a test in src/protocol.rs keeps up to date.
+const { home, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
+
+function checkShape(value, example = EXAMPLE, path = "page") {
+  if (value === null && ["page.details", "page.player"].includes(path)) return;
+  if (Array.isArray(example)) {
+    assert.ok(Array.isArray(value), `${path} isn't a list`);
+    value.forEach((item, index) => checkShape(item, example[0], `${path}[${index}]`));
+  } else if (typeof example === "object") {
+    for (const [name, inner] of Object.entries(example)) checkShape(value?.[name], inner, `${path}.${name}`);
+  } else {
+    assert.equal(typeof value, typeof example, path);
+  }
+}
+
+// Reads the page as often as a phone would, until it has had time to settle.
+async function settle() {
+  await read();
+  await tab.evaluate("{ const now = Date.now; Date.now = () => now() + 2100; }");
+  return read();
+}
+
+async function select(page, title) {
+  const card = page.rows.flatMap((row) => row.cards).find((card) => card.title === title);
+  assert.ok(card, `${title} isn't on the phone`);
+  const reaction = await act("select", card.id);
+  const mouse = (type, params) => tab.command("Input.dispatchMouseEvent", { type, ...params });
+  if (reaction.wheel) {
+    const { x, y, by } = reaction.wheel;
+    await mouse("mouseWheel", { x, y, deltaX: 0, deltaY: by });
+  }
+  if (reaction.click) {
+    for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, { ...reaction.click, button: "left", clickCount: 1 });
+  }
+  return reaction;
+}
+
+before(async () => {
+  chrome = await launchChrome();
+  // Every request gets the page that's being tested, whatever its address.
+  tab = await chrome.openTab((method, { requestId, resourceType }) => {
+    if (method !== "Fetch.requestPaused") return;
+    tab.command("Fetch.fulfillRequest", {
+      requestId,
+      responseCode: 200,
+      responseHeaders: [{ name: "content-type", value: "text/html; charset=utf-8" }],
+      body: Buffer.from(resourceType === "Document" ? html : "").toString("base64"),
+    }).catch(() => {});
+  });
+  await tab.resize({ width: 1280, height: 720 });
+  await tab.command("Fetch.enable", { patterns: [{ urlPattern: "http*" }] });
+});
+
+after(() => chrome?.close());
+
+const CATALOGUE = `
+  <div data-uia="carousel-row-section-0"><h2>Popular</h2>
+    <a href="/watch/1" aria-label="First film"><img width="200" height="100"></a>
+    <a href="/watch/2" aria-label="Second film"><img width="200" height="100"></a>
+  </div>`;
+const POPUP = `
+  <div style="position:fixed;inset:0;background:#0008"></div>
+  <div style="position:fixed;left:400px;top:200px;width:400px;height:300px;background:#fff">
+    <p>We changed our terms</p>
+    <button onclick="window.clicked = 'accept'">Accept</button>
+  </div>`;
+
+for (const [name, profiles] of [
+  ["old", `<a class="profile-link" href="/SwitchProfile"><img alt=""><span>Ana</span></a>`],
+  ["new", `<button data-uia="profile-selector+tile-ABC"><img alt=""><span>Ana</span></button>`],
+]) {
+  test(`Netflix's ${name} profile page shows only the profiles`, async () => {
+    await open(NETFLIX, `${profiles}<button data-uia="profile-gate-screen+manage">Manage</button>`);
+    const page = await read();
+    assert.deepEqual(titles(page), ["Ana"]);
+    assert.deepEqual(page.sections, []);
+  });
+}
+
+test("a screen the site's script doesn't know shows what's on it, once it has had time to load", async () => {
+  await open(NETFLIX, `<button>Not now</button><button onclick="window.clicked = 'go'">Continue</button>`);
+  assert.deepEqual((await read()).rows, []);
+  const page = await settle();
+  assert.equal(page.rows[0].title, FALLBACK);
+  assert.deepEqual(titles(page), ["Not now", "Continue"]);
+  await select(page, "Continue");
+  assert.equal(await clicked(), "go");
+});
+
+test("a known page stays as it is", async () => {
+  await open(NETFLIX, CATALOGUE);
+  const page = await settle();
+  assert.equal(page.rows[0].title, "Popular");
+  assert.deepEqual(titles(page), ["First film", "Second film"]);
+});
+
+test("a popup over a known page shows only the popup", async () => {
+  await open(NETFLIX, CATALOGUE + POPUP);
+  const page = await settle();
+  assert.deepEqual(titles(page), ["Accept"]);
+  await select(page, "Accept");
+  assert.equal(await clicked(), "accept");
+});
+
+test("labels drawn over each card aren't taken for a popup", async () => {
+  const card = (id) => `<div style="position:relative;display:inline-block"><a href="/watch/${id}" aria-label="Film ${id}"><img width="200" height="100"></a><div style="position:absolute;inset:0"></div></div>`;
+  await open(NETFLIX, `<div data-uia="carousel-row-section-0"><h2>Popular</h2>${card(1)}${card(2)}</div>`);
+  assert.deepEqual(titles(await settle()), ["Film 1", "Film 2"]);
+});
+
+test("a dialog over a video shows up under the player", async () => {
+  await open("https://www.netflix.com/watch/1", `
+    <video style="position:fixed;inset:0;width:100vw;height:100vh"></video>
+    <button style="position:fixed;left:0;top:0">Player button</button>
+    <div role="dialog" style="position:fixed;left:400px;top:200px;width:480px;height:300px;background:#fff"><button>Keep watching</button></div>`);
+  const page = await settle();
+  assert.ok(page.player);
+  assert.deepEqual(titles(page), ["Keep watching"]);
+});
+
+test("a video alone doesn't list the player's own buttons", async () => {
+  await open("https://www.netflix.com/watch/1", `<video style="width:100vw;height:100vh"></video><button style="position:fixed;left:0;top:0">Player button</button>`);
+  assert.deepEqual((await settle()).rows, []);
+});
+
+test("a site's script that fails leaves the page usable", async () => {
+  await open(NETFLIX, `${CATALOGUE}<button>Continue</button><script>Element.prototype.closest = () => { throw new Error("changed"); };</script>`);
+  assert.ok(titles(await settle()).includes("Continue"));
+});
+
+test("a site without a script shows what's on it", async () => {
+  await open(OTHER, `<a href="/live">Live</a><div style="cursor:pointer;width:100px;height:40px">News</div>`);
+  assert.deepEqual(titles(await settle()), ["Live", "News"]);
+});
+
+test("only what can be clicked is listed, and only once", async () => {
+  await open(OTHER, `
+    <a href="/one"><img alt="One" width="200" height="100"></a><a href="/one">One</a>
+    <button style="visibility:hidden">Hidden</button>
+    <button disabled>Disabled</button>
+    <button></button>
+    <div tabindex="0"><button>Inside</button></div>
+    <p>Text</p>`);
+  assert.deepEqual(titles(await settle()), ["One", "Inside"]);
+});
+
+test("buttons are called what they say on the screen", async () => {
+  await open(OTHER, `<button aria-label="Reject the use of cookies">Reject all</button><button aria-label="Close">×</button>`);
+  assert.deepEqual(titles(await settle()), ["Reject all", "Close"]);
+});
+
+test("buttons in web components are found", async () => {
+  await open(OTHER, `<cookie-bar></cookie-bar><script>
+    document.querySelector("cookie-bar").attachShadow({ mode: "open" }).innerHTML = "<button onclick='window.clicked = 1'>Reject all</button>";
+  </script>`);
+  const page = await settle();
+  assert.deepEqual(titles(page), ["Reject all"]);
+  await select(page, "Reject all");
+  assert.equal(await clicked(), 1);
+});
+
+test("a button that has changed since isn't pressed", async () => {
+  await open(OTHER, `<button onclick="window.clicked = 'wrong'">Cancel</button>`);
+  const page = await settle();
+  await tab.evaluate(`document.querySelector("button").textContent = "Buy"`);
+  assert.deepEqual(await select(page, "Cancel"), { done: "no_card" });
+  assert.equal(await clicked(), undefined);
+});
+
+test("links that would open a new tab open in the TV's own", async () => {
+  await open(OTHER, `<a href="/film" target="_blank">Film</a>`);
+  assert.deepEqual(await select(await settle(), "Film"), { navigate: "https://app.example/film" });
+});
+
+test("a long page can be scrolled to reach the rest", async () => {
+  await open(OTHER, `<button>Top</button><div style="height:900px"></div><button>Bottom</button>`);
+  const page = await settle();
+  assert.deepEqual(titles(page), ["Top", "Scroll down"]);
+  await select(page, "Scroll down");
+  assert.ok(await tab.waitFor(() => innerHeight + scrollY >= document.documentElement.scrollHeight - 1, 3000));
+  assert.deepEqual(titles(await read()), ["Bottom", "Scroll up"]);
+});
+
+// A video, and a stand-in for YouTube's own player around it, which keeps what it's told in `window.calls`.
+const YOUTUBE_PLAYER = `
+  <style>#movie_player, video { display: block; width: 100vw; height: 90vh }</style>
+  <div id="movie_player"><video></video></div>
+  <ytd-video-owner-renderer><a href="/@maker">Maker</a></ytd-video-owner-renderer>`;
+const START_YOUTUBE_PLAYER = `
+  window.calls = [];
+  Object.defineProperty(document.querySelector("video"), "duration", { value: 100 });
+  const state = { volume: 30, muted: false, rate: 1, subtitles: false, track: undefined };
+  const tracks = [{ vss_id: ".en", displayName: "English" }, { vss_id: "a.lt", displayName: "Lithuanian (auto)" }];
+  Object.assign(document.querySelector("#movie_player"), {
+    getVideoData: () => ({ title: "A video", author: "Maker", isLive: false, video_id: "abcdefghijk" }),
+    getDuration: () => 100,
+    getVolume: () => state.volume,
+    setVolume: (level) => { state.volume = level; },
+    isMuted: () => state.muted,
+    mute: () => { state.muted = true; },
+    unMute: () => { state.muted = false; },
+    getPlaybackRate: () => state.rate,
+    setPlaybackRate: (rate) => { state.rate = rate; },
+    getAvailablePlaybackRates: () => [1, 1.5, 2],
+    getOption: (module, name) => (name === "tracklist" ? tracks : state.track),
+    setOption: (module, name, track) => { state.track = track; },
+    isSubtitlesOn: () => state.subtitles,
+    toggleSubtitles: () => { state.subtitles = !state.subtitles; },
+    toggleSubtitlesOn: () => { state.subtitles = true; },
+    playVideo: () => window.calls.push("play"),
+    pauseVideo: () => window.calls.push("pause"),
+    seekTo: (seconds) => window.calls.push(["seek", seconds]),
+    nextVideo: () => window.calls.push("next"),
+  });`;
+
+const calls = () => tab.evaluate("window.calls.splice(0)");
+const chosen = (page, title) => page.player.menus.find((menu) => menu.title === title).options.filter(({ on }) => on).map(({ title }) => title);
+
+async function openYouTube() {
+  await open(YOUTUBE, YOUTUBE_PLAYER);
+  await tab.evaluate(`{ ${START_YOUTUBE_PLAYER} }`);
+}
+
+test("YouTube's player can be read and controlled", async () => {
+  await openYouTube();
+  const { player } = await read();
+  assert.equal(player.title, "A video");
+  assert.equal(player.subtitle, "Maker");
+  assert.equal(player.level, 30);
+  assert.deepEqual(player.actions.map(({ id }) => id), ["next", "channel", "fill"]);
+  assert.deepEqual(await act("toggle"), { done: "playing" });
+  await act("seek", 40.5);
+  await act("seek", 1000);
+  await act("skip", -10);
+  await act("select", "next");
+  assert.deepEqual(await calls(), ["play", ["seek", 40.5], ["seek", 100], ["seek", 0], "next"]);
+  assert.deepEqual(await act("select", "channel"), { navigate: "https://www.youtube.com/@maker" });
+});
+
+test("YouTube's subtitles and speed can be chosen", async () => {
+  await openYouTube();
+  let page = await read();
+  assert.deepEqual([chosen(page, "Subtitles"), chosen(page, "Speed")], [["Off"], ["1×"]]);
+  await act("select", "captions:a.lt");
+  await act("select", "speed:1.5");
+  page = await read();
+  assert.deepEqual([chosen(page, "Subtitles"), chosen(page, "Speed")], [["Lithuanian (auto)"], ["1.5×"]]);
+  await act("select", "captions:");
+  assert.deepEqual(chosen(await read(), "Subtitles"), ["Off"]);
+});
+
+test("YouTube's ads can only be skipped with their button", async () => {
+  await openYouTube();
+  await tab.evaluate(`{
+    document.querySelector("#movie_player").classList.add("ad-showing");
+    document.body.insertAdjacentHTML("beforeend", '<button class="ytp-skip-ad-button" style="position:fixed;left:100px;top:200px;width:80px;height:40px">Skip</button>');
+  }`);
+  const { player } = await read();
+  assert.equal(player.subtitle, "Ad");
+  assert.equal(player.seekable, false);
+  assert.equal(player.actions[0].id, "skip_ad");
+  assert.deepEqual(await act("skip", 10), { done: "no_video" });
+  assert.deepEqual(await act("select", "skip_ad"), { click: { x: 140, y: 220 } });
+});
+
+test("a YouTube video fills the screen until it's told not to or left", async () => {
+  await openYouTube();
+  const fills = () => tab.evaluate(`document.documentElement.classList.contains("iris-fill")`);
+  await act("point", { x: 0, y: 0 });
+  assert.equal(await fills(), false);
+  await read();
+  assert.equal(await fills(), true);
+  await act("select", "fill");
+  assert.equal((await read()).player.actions.at(-1).title, "Fill the screen");
+  assert.equal(await fills(), false);
+  await act("select", "fill");
+  await read();
+  await tab.evaluate(`history.pushState(null, "", "/feed/history")`);
+  await read();
+  assert.equal(await fills(), false);
+});
+
+test("YouTube's page stays as it is if its video can't be played", async () => {
+  await openYouTube();
+  await tab.evaluate(`document.querySelector("video").remove()`);
+  assert.equal((await read()).player, null);
+  assert.equal(await tab.evaluate(`document.documentElement.classList.contains("iris-fill")`), false);
+});
+
+test("the remembered volume reaches YouTube's player even if it starts after the video", async () => {
+  await open(YOUTUBE, YOUTUBE_PLAYER);
+  const audio = { level: 80, muted: true };
+  assert.equal((await read(audio)).player.level, 80);
+  await tab.evaluate(`{ ${START_YOUTUBE_PLAYER} }`);
+  await read(audio);
+  assert.deepEqual(await act("get_audio"), audio);
+  // From then on the volume is the user's to change.
+  await act("set_audio", { level: 20, muted: false });
+  await read(audio);
+  assert.deepEqual(await act("get_audio"), { level: 20, muted: false });
+});
+
+test("the remembered volume carries over to the next video on the same page", async () => {
+  await open("https://www.netflix.com/watch/1", `<video style="width:100vw;height:100vh"></video>`);
+  const audio = { level: 40, muted: false };
+  await read(audio);
+  assert.deepEqual(await act("get_audio"), audio);
+  await tab.evaluate(`document.querySelector("video").replaceWith(document.querySelector("video").cloneNode())`);
+  assert.equal((await act("get_audio")).level, 100);
+  assert.equal((await read(audio)).player.level, 40);
+});
+
+test("a page without a video has no player", async () => {
+  await open(OTHER, "<p>Text</p>");
+  assert.equal((await read()).player, null);
+  assert.equal(await act("get_audio"), null);
+  for (const [action, argument] of [["toggle"], ["seek", 1], ["skip", 1]]) assert.deepEqual(await act(action, argument), { done: "no_video" });
+});
+
+test("Netflix's player can be read and controlled", async () => {
+  await open("https://www.netflix.com/watch/1", `
+    <video style="width:100vw;height:90vh"></video>
+    <div data-uia="video-title"><h4>A series</h4><div>S1:E2</div><div>The episode</div></div>
+    <button data-uia="player-skip-intro" onclick="window.clicked = 'intro'">Skip Intro</button>
+    <button data-uia="something-else">Other</button>`);
+  await tab.evaluate(`{
+    window.calls = [];
+    const tracks = [{ trackId: "T:1", displayName: "Off" }, { trackId: "T:2", displayName: "English" }];
+    let track = tracks[0];
+    const player = {
+      getCurrentTime: () => 5000, getDuration: () => 60000,
+      getTimedTextTrackList: () => tracks, getTimedTextTrack: () => track, setTimedTextTrack: (next) => { track = next; },
+      getAudioTrackList: () => [tracks[1]], getAudioTrack: () => tracks[1],
+      play: () => window.calls.push("play"), seek: (ms) => window.calls.push(ms),
+    };
+    const videoPlayer = { getAllPlayerSessionIds: () => ["motion-1", "watch-1"], getVideoPlayerBySessionId: (id) => id === "watch-1" && player };
+    window.netflix = { appContext: { state: { playerApp: { getAPI: () => ({ videoPlayer }) } } } };
+  }`);
+  const page = await read();
+  assert.equal(page.player.title, "A series");
+  assert.equal(page.player.position, 5);
+  assert.deepEqual(page.player.actions, [{ id: "player:Skip intro", title: "Skip intro" }]);
+  // There's nothing to choose with only one audio track.
+  assert.deepEqual(page.player.menus.map(({ title }) => title), ["Subtitles"]);
+  await act("skip", 10);
+  await act("skip", 100);
+  assert.deepEqual(await calls(), [15000, 60000]);
+  await act("select", "subtitles:T:2");
+  assert.deepEqual(chosen(await read(), "Subtitles"), ["English"]);
+  await act("select", "player:Skip intro");
+  assert.equal(await clicked(), "intro");
+});
+
+test("Netflix's details show the film, its episodes and what's similar", async () => {
+  await open("https://www.netflix.com/browse?jbv=1", `${CATALOGUE}
+    <div data-uia="DETAIL_MODAL" style="position:fixed;inset:50px;background:#fff">
+      <button data-uia="play-button">Play</button>
+      <button data-uia="add-to-my-list" onclick="window.clicked = 'list'">+</button>
+      <button data-uia="previewModal-closebtn">×</button>
+      <p data-uia="preview-modal-synopsis"> Things happen. </p>
+      <div data-uia="episode-selector"><button data-uia="dropdown-toggle">Season 1</button>
+        <button data-uia="dropdown-menu-item">Season 1</button><button data-uia="dropdown-menu-item">Season 2</button></div>
+      <div class="episode-item" aria-label="Pilot"><span class="duration">42m</span></div>
+      <div data-uia="titleCard--container" aria-label="Alike">Alike</div>
+    </div>`);
+  const { details, rows } = await settle();
+  assert.equal(details.title, "First film");
+  assert.equal(details.synopsis, "Things happen.");
+  assert.deepEqual(details.actions.map(({ title }) => title), ["Play", "Add to My List", "Season 1", "Close"]);
+  assert.deepEqual(details.menus[0].options.map(({ title }) => title), ["Season 1", "Season 2"]);
+  assert.deepEqual(rows.map(({ title, cards }) => [title, cards[0].title, cards[0].detail]), [["Episodes", "Pilot", "42m"], ["More like this", "Alike", ""]]);
+  assert.deepEqual(await act("select", "list"), { done: "opened" });
+  assert.equal(await clicked(), "list");
+});
+
+test("YouTube's videos and shorts are listed apart", async () => {
+  const video = (href, title) => `<div><a href="${href}" style="display:block;width:200px;height:100px">3:21</a><h3>${title}</h3><span>Maker</span></div>`;
+  await open("https://www.youtube.com/", video("/watch?v=abcdefghijk", "A video") + video("/shorts/ABCDEFGHIJK", "A short"));
+  const { rows } = await read();
+  assert.deepEqual(rows.map(({ title, strip, cards }) => [title, strip, cards[0].title]), [["", false, "A video"], ["Shorts", true, "A short"]]);
+  assert.equal(rows[0].cards[0].detail, "Maker · 3:21");
+  assert.equal(rows[0].cards[0].image, "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg");
+  assert.deepEqual(await act("select", rows[0].cards[0].id), { done: "opened" });
+});
+
+test("sections and searches lead to the site's own pages", async () => {
+  await open(NETFLIX, CATALOGUE);
+  assert.deepEqual(await act("select", "section:films"), { navigate: "https://www.netflix.com/browse/genre/34399" });
+  assert.deepEqual(await act("search", "a & b"), { navigate: "https://www.netflix.com/search?q=a%20%26%20b" });
+  assert.deepEqual(await act("select", "title:0:99"), { done: "no_card" });
+  await open(OTHER, "");
+  assert.deepEqual(await act("search", "a"), { done: "no_card" });
+});
+
+test("the pointer starts in the middle and stays on the screen", async () => {
+  await open(OTHER, "<p>Text</p>");
+  assert.deepEqual(await act("tap"), { click: { x: 640, y: 360 } });
+  assert.deepEqual(await act("point", { x: 0.1, y: -0.1 }), { move_to: { x: 768, y: 232 } });
+  assert.deepEqual(await act("point", { x: 5, y: 5 }), { move_to: { x: 1279, y: 719 } });
+  assert.deepEqual(await act("wheel", 0.5), { wheel: { x: 1279, y: 719, by: 360 } });
+});

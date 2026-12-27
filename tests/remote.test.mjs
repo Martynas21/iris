@@ -105,6 +105,8 @@ afterEach(async () => {
 // Opens the remote in a tab like a phone's, while the TV shows a page.
 async function open(page, prepare) {
   iris.shown = page;
+  // Or an earlier tab's would count as this one's.
+  iris.reads = 0;
   prepare?.();
   tab = await chrome.openTab();
   await tab.resize({ width: 390, height: 844, mobile: true });
@@ -474,7 +476,6 @@ test("a drag that starts on a picture doesn't pick the picture up", async () => 
   await open({ ...BROWSE, rows: pictured });
   await drag("#rows img");
   await tab.close();
-  iris.reads = 0;
   await open({ ...DETAILS, details: { ...DETAILS.details, image } });
   await drag("#details img");
 });
@@ -520,9 +521,14 @@ test("the TV follows the phone's scrolling", async () => {
 test("the TV gets to both ends of the page with the phone", async () => {
   await open(BROWSE);
   await see(() => document.querySelectorAll(".cards button").length === 48);
-  const key = (key, code) => tab.command("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code });
+  await tab.run(() => { addEventListener("scrollend", () => { window.hasStopped = true; }, { once: true }); });
+  const key = async (key, code) => {
+    for (const type of ["keyDown", "keyUp"]) await tab.command("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code });
+  };
   await key("End", 35);
   await until(() => iris.commands.at(-1)?.card === "New film:0" && iris.commands.at(-1).progress === 1);
+  // Chrome ignores a key that's pressed just as the scrolling from the last one ends.
+  await see(() => window.hasStopped);
   await key("Home", 36);
   await until(() => iris.commands.at(-1).card === "Film:0" && iris.commands.at(-1).progress === 0);
 });

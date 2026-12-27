@@ -474,8 +474,26 @@ test("a drag that starts on a picture doesn't pick the picture up", async () => 
   await open({ ...BROWSE, rows: pictured });
   await drag("#rows img");
   await tab.close();
+  iris.reads = 0;
   await open({ ...DETAILS, details: { ...DETAILS.details, image } });
   await drag("#details img");
+});
+
+test("scrolling down over a row of films moves the page, not the row", async () => {
+  const image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'/>";
+  const films = cards(12).map((card) => ({ ...card, id: `title:${card.id}`, image }));
+  await open({ ...BROWSE, rows: [{ title: "New", strip: true, cards: films }, BROWSE.rows[0]] });
+  await see(() => document.querySelector(".strip .cards img")?.naturalWidth);
+  const { x, y } = await tab.run(() => {
+    const row = document.querySelector(".strip .cards");
+    window.rowMoves = 0;
+    row.addEventListener("scroll", () => { window.rowMoves++; });
+    const box = row.getBoundingClientRect();
+    return { x: box.x + 100, y: box.y + box.height / 2 };
+  });
+  await tab.command("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: 150 });
+  await see(() => scrollY > 50 || window.rowMoves);
+  assert.equal(await tab.run(() => window.rowMoves), 0);
 });
 
 test("the TV follows the phone's scrolling", async () => {

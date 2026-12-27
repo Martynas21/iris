@@ -11,6 +11,7 @@
     }
   };
   const site = sites.find((site) => site.host === location.hostname);
+  const google = sites.find((site) => site.host === "www.google.com");
   const largestVideo = () =>
     [...document.querySelectorAll("video")]
       .filter((video) => video.offsetWidth > innerWidth / 3)
@@ -170,7 +171,8 @@
       return {
         url: location.href,
         fullscreen,
-        searchable: Boolean(site),
+        searchable: true,
+        pad: site?.pad ?? !site,
         sections: site?.sections.map(({ id, title }) => ({ id, title })) ?? [],
         rows: [],
         details: null,
@@ -207,7 +209,7 @@
       const player = openPlayer();
       if (player) setAudio(player, argument);
     },
-    search: () => (site ? { navigate: site.search(argument) } : { done: "no_card" }),
+    search: () => ({ navigate: (site ?? google).search(argument) }),
     select() {
       if (argument.startsWith("option:")) return { done: fields.choose(argument) ? "done" : "no_card" };
       const current = screen();

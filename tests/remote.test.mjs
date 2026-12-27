@@ -8,7 +8,7 @@ import { after, afterEach, before, beforeEach, test } from "node:test";
 import { launchChrome } from "./support/chrome.mjs";
 import { assetType, readAsset, renderTemplate } from "./support/template.mjs";
 
-const HOME = { home: true, url: "http://127.0.0.1:7777/tv", fullscreen: false, searchable: false, sections: [], rows: [], field: null, details: null, player: null };
+const HOME = { home: true, url: "http://127.0.0.1:7777/tv", fullscreen: false, searchable: false, pad: false, sections: [], rows: [], field: null, details: null, player: null };
 const cards = (count, name = "Film") =>
   Array.from({ length: count }, (_, i) => ({ id: `${name}:${i}`, title: `${name} ${i}`, detail: "2024", image: "" }));
 const BROWSE = {
@@ -812,4 +812,51 @@ test("a dropdown's sheet stays when the page is read again, even with a new addr
   assert.equal(await tab.run(() => document.querySelector("#sheet").open), true);
   iris.shown = HOME;
   await see(() => !document.querySelector("#sheet").open);
+});
+
+const ANY = { ...HOME, home: false, url: "https://cars.example/", searchable: true, pad: true, rows: [{ title: "On the TV", strip: false, cards: cards(3) }] };
+const padIsShown = () => document.querySelector("#touchpad").checkVisibility();
+async function showOnTv(page) {
+  iris.shown = page;
+  const { reads } = iris;
+  await until(() => iris.reads > reads + 1);
+  await pause(50);
+}
+
+test("an unknown site starts on the touchpad, which closes for one that's known", async () => {
+  await open(ANY);
+  assert.equal(await tab.run(padIsShown), true);
+  await showOnTv(BROWSE);
+  assert.equal(await tab.run(padIsShown), false);
+  // One that was opened by hand stays.
+  await press("#pad");
+  await showOnTv({ ...BROWSE, url: `${BROWSE.url}/2` });
+  assert.equal(await tab.run(padIsShown), true);
+});
+
+test("an unknown site with a video shows the player", async () => {
+  await open({ ...ANY, player: PLAYER });
+  assert.equal(await tab.run(padIsShown), false);
+  assert.equal(await isShown("#player"), true);
+});
+
+test("a closed touchpad stays closed until going home", async () => {
+  await open(ANY);
+  await press("#pad");
+  await showOnTv({ ...ANY, url: "https://cars.example/2" });
+  assert.equal(await tab.run(padIsShown), false);
+  assert.equal(await isShown("#rows"), true);
+  await showOnTv(HOME);
+  await showOnTv(ANY);
+  assert.equal(await tab.run(padIsShown), true);
+});
+
+test("the search says what it searches", async () => {
+  const placeholder = () => tab.run(() => document.querySelector("#search input").placeholder);
+  await open(ANY);
+  assert.equal(await placeholder(), "Search Google or enter an address");
+  await showOnTv({ ...ANY, url: "https://www.netflix.com/browse", pad: false });
+  assert.equal(await placeholder(), "Search Netflix");
+  await showOnTv({ ...ANY, url: "https://www.netflix.com/other" });
+  assert.equal(await placeholder(), "Search Google or enter an address");
 });

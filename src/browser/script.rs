@@ -14,6 +14,8 @@ const SCRIPT: &str = concat!(
     include_str!("scripts/youtube.js"),
     ",",
     include_str!("scripts/netflix.js"),
+    ",",
+    include_str!("scripts/google.js"),
     "],",
     include_str!("scripts/screen.js"),
     ",",

@@ -10,3 +10,7 @@ url = "https://www.netflix.com/browse"
 [[tiles]]
 name = "YouTube"
 url = "https://www.youtube.com/"
+
+[[tiles]]
+name = "Google"
+url = "https://www.google.com/"

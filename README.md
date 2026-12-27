@@ -2,8 +2,12 @@
 
 A TV interface for a second display. Iris opens a browser with a home page for the TV, and turns
 your phone into its remote control: open apps, browse and search them, control the video, or move
-the pointer with a touchpad. The button in the corner of the remote hides the browser around the page. YouTube and Netflix are understood best. On other sites the remote
-lists whatever can be clicked on the screen.
+the pointer with a touchpad. The button in the corner of the remote hides the browser around the page.
+
+YouTube and Netflix are understood best. Any other site can be used with the touchpad: tap a field to
+type into it with the phone's keyboard, or a dropdown to choose from it on the phone. Closing the
+touchpad lists whatever can be clicked on the screen. Search uses Google there, and also opens
+addresses. Passwords have to be typed on the computer, because the phone's connection isn't encrypted.
 
 Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.
 
@@ -40,8 +44,9 @@ phone ──HTTP──▶ server ──▶ browser::Session ──DevTools──
 
 - `src/server` serves the pages in `templates` and `static`, and decides who may do what.
 - `src/browser` drives the TV's tab through the Chrome DevTools Protocol. `scripts` holds what runs
-  inside the page: `page.js` carries out an action, `youtube.js` and `netflix.js` know their sites,
-  and `screen.js` lists what can be clicked anywhere else.
+  inside the page: `page.js` carries out an action, `youtube.js`, `netflix.js` and `google.js` know
+  their sites, `screen.js` lists what can be clicked anywhere else, and `fields.js` finds what can be
+  typed into or chosen from.
 - `src/protocol.rs` is the JSON between the phone and the server.
 
 The browser's debugging port is open to other programs on the same computer while Iris runs, so its

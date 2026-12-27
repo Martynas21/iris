@@ -68,6 +68,10 @@ pub enum TvCommand {
 }
 
 /// What the TV shows, as far as a phone needs to know.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a separate fact about the page"
+)]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Page {
     /// Whether this is Iris's own home page. The page itself doesn't know.
@@ -77,6 +81,8 @@ pub struct Page {
     /// Whether the page fills the TV, without the browser around it.
     pub fullscreen: bool,
     pub searchable: bool,
+    /// Whether the touchpad suits the page better than a list of what's on it.
+    pub pad: bool,
     pub sections: Vec<Action>,
     pub rows: Vec<Row>,
     /// The focused field, which is where text would go.

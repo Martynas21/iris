@@ -9,12 +9,15 @@ import { closeTyping, showField } from "./typing.js";
 import { body, choice, clamp, draggable, find, learn, make, root, say, setText, show, showHints, shown, time } from "./view.js";
 
 // What's on the TV. A command changes the player at once, and the TV's answer corrects it.
-const HOME = { home: true, url: "", fullscreen: false, searchable: false, sections: [], rows: [], field: null, details: null, player: null };
+const HOME = { home: true, url: "", fullscreen: false, searchable: false, pad: false, sections: [], rows: [], field: null, details: null, player: null };
 let page = null;
 let player = null;
 // This page starts out showing the home page, before the TV has said anything.
 let place = "home";
 let touchpad = false;
+// Whether it opened by itself, and whether someone has closed it since the home page.
+let isPadAutomatic = false;
+let isPadUnwanted = false;
 
 // Commands
 const problems = {
@@ -125,7 +128,7 @@ function waitFor(button) {
 }
 // Whether the TV is still on its way: a new address often comes before anything to show there.
 function isInBetween(latest, newPlace) {
-  if (!waiting || latest.home || latest.player) return false;
+  if (!waiting || latest.home || latest.player || latest.pad) return false;
   const now = Date.now();
   const isSame = contentOf(latest) === waiting.content;
   if (newPlace === waiting.from) return false;
@@ -201,6 +204,7 @@ find("#search").addEventListener("touchmove", (event) => {
 }, { passive: false });
 const query = find("#search input");
 find("#find").addEventListener("click", () => {
+  closeTyping();
   find("#search").showModal();
   query.focus();
   query.select();
@@ -521,7 +525,7 @@ let sentPlace = "";
 let arrivedAt = 0;
 
 function showPage(latest, isCurrent) {
-  const { home, url, searchable, sections: links, rows, details } = latest;
+  const { home, url, searchable, pad, sections: links, rows, details } = latest;
   const newPlace = home ? "home" : url + (details ? "#details" : "");
   const hasMoved = newPlace !== place;
   if (isInBetween(latest, newPlace)) return;
@@ -531,7 +535,9 @@ function showPage(latest, isCurrent) {
       places.clear();
       query.value = "";
     }
-    if (home || !page) touchpad = false;
+    if (home || !page || (isPadAutomatic && !pad)) touchpad = isPadAutomatic = false;
+    if (home) isPadUnwanted = false;
+    else if (pad && !touchpad && !isPadUnwanted && !latest.player) touchpad = isPadAutomatic = true;
     if (asked && !home) learned.set(url, asked);
     asked = "";
     place = newPlace;
@@ -588,8 +594,8 @@ function showPage(latest, isCurrent) {
   const app = home ? undefined : [...document.querySelectorAll("#apps button")].find((button) => hostOf(button.dataset.url) === host);
   for (const button of document.querySelectorAll("#apps button")) button.ariaCurrent = button === app ? "page" : null;
   if (hasMoved) app?.scrollIntoView({ block: "nearest", inline: "center" });
-  query.placeholder = app ? `Search ${app.textContent}` : "Search";
-  setText(find("#search p"), `Searching ${app?.textContent ?? ""}…`);
+  query.placeholder = pad ? "Search Google or enter an address" : app ? `Search ${app.textContent}` : "Search";
+  setText(find("#search p"), pad ? "Loading…" : `Searching ${app?.textContent ?? ""}…`);
   find("#search nav").hidden = !links.length || (!player && !details);
   show("sections", links, (links) => {
     showSections(links);
@@ -675,6 +681,8 @@ let padScroll = 0;
 function togglePad() {
   if (!touchpad) padScroll = scrollY;
   touchpad = !touchpad;
+  isPadAutomatic = false;
+  isPadUnwanted = !touchpad;
   showPage(page, null);
   scrollTo(0, touchpad ? 0 : padScroll);
 }

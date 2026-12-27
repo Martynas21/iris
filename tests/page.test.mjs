@@ -12,8 +12,8 @@ const OTHER = "https://app.example/";
 const FALLBACK = "On the TV";
 
 const source = (name) => readFile(new URL(`../src/browser/scripts/${name}`, import.meta.url), "utf8");
-const [script, youtube, netflix, screen, fields] = await Promise.all(["page.js", "youtube.js", "netflix.js", "screen.js", "fields.js"].map(source));
-const PAGE = `(request) => (${script})(request, [${youtube},${netflix}],${screen},${fields})`;
+const [script, youtube, netflix, google, screen, fields] = await Promise.all(["page.js", "youtube.js", "netflix.js", "google.js", "screen.js", "fields.js"].map(source));
+const PAGE = `(request) => (${script})(request, [${youtube},${netflix},${google}],${screen},${fields})`;
 
 let chrome;
 let tab;
@@ -113,6 +113,7 @@ for (const [name, profiles] of [
     const page = await read();
     assert.deepEqual(titles(page), ["Ana"]);
     assert.deepEqual(page.sections, []);
+    assert.equal(page.searchable, false);
   });
 }
 
@@ -497,8 +498,6 @@ test("sections and searches lead to the site's own pages", async () => {
   assert.deepEqual(await act("select", "section:films"), { navigate: "https://www.netflix.com/browse/genre/34399" });
   assert.deepEqual(await act("search", "a & b"), { navigate: "https://www.netflix.com/search?q=a%20%26%20b" });
   assert.deepEqual(await act("select", "title:0:99"), { done: "no_card" });
-  await open(OTHER, "");
-  assert.deepEqual(await act("search", "a"), { done: "no_card" });
 });
 
 test("the pointer starts in the middle and stays on the screen", async () => {
@@ -698,4 +697,56 @@ test("lists that are always open and disabled dropdowns are clicked as usual", a
     await open(OTHER, DROPDOWN(MAKES, attributes));
     assert.deepEqual(await act("tap"), { click: { x: 640, y: 360 } }, attributes);
   }
+});
+
+const GOOGLE = "https://www.google.com/";
+const searchFor = async (text) => (await act("search", text)).navigate;
+
+test("other sites are searched with Google", async () => {
+  for (const url of [OTHER, GOOGLE]) {
+    await open(url, "<p>Text</p>");
+    assert.equal((await read()).searchable, true);
+    assert.equal(await searchFor("bmw 320d & more"), "https://www.google.com/search?q=bmw%20320d%20%26%20more");
+  }
+  await open("https://www.youtube.com/", "");
+  assert.equal(await searchFor("autoplius.lt"), "https://www.youtube.com/results?search_query=autoplius.lt");
+});
+
+test("an address is opened, and what only looks like one is searched for", async () => {
+  await open(OTHER, "<p>Text</p>");
+  for (const [text, address] of [
+    ["autoplius.lt", "https://autoplius.lt/"],
+    ["www.autoplius.lt/skelbimai?x=1", "https://www.autoplius.lt/skelbimai?x=1"],
+    ["http://example.com/", "http://example.com/"],
+    ["HTTPS://Example.com", "https://example.com/"],
+    ["example.com:8080", "https://example.com:8080/"],
+  ]) {
+    assert.equal(await searchFor(text), address);
+  }
+  for (const text of ["1.9 tdi", "id.3", "golf 1.5", "1.9tdi", "bmw", "a@example.com", "javascript:alert(1)", "file:///etc/passwd", "https://", "e.g. bmw"]) {
+    assert.equal(await searchFor(text), `https://www.google.com/search?q=${encodeURIComponent(text)}`);
+  }
+});
+
+test("Google's results have sections", async () => {
+  await open(GOOGLE, "<p>Text</p>");
+  assert.deepEqual((await read()).sections, []);
+  await open(`${GOOGLE}search?q=bmw%20x5&udm=2`, "<p>Text</p>");
+  const { sections } = await read();
+  assert.deepEqual(sections.map(({ title }) => title), ["All", "Images", "Videos", "News"]);
+  const addresses = [];
+  for (const { id } of sections) addresses.push((await act("select", id)).navigate);
+  assert.deepEqual(addresses, ["", "&udm=2", "&udm=7", "&tbm=nws"].map((rest) => `${GOOGLE}search?q=bmw%20x5${rest}`));
+});
+
+test("Google and sites without a script are best used with the touchpad", async () => {
+  for (const [url, pad] of [[GOOGLE, true], [OTHER, true], ["https://www.youtube.com/", false], [NETFLIX, false]]) {
+    await open(url, "<p>Text</p>");
+    assert.equal((await read()).pad, pad, url);
+  }
+});
+
+test("what's on Google can still be listed", async () => {
+  await open(`${GOOGLE}search?q=bmw`, `<a href="https://cars.example/">Cars</a>`);
+  assert.deepEqual(titles(await settle()), ["Cars"]);
 });

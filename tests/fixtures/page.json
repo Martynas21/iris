@@ -3,6 +3,7 @@
   "url": "https://films.example/watch",
   "fullscreen": false,
   "searchable": true,
+  "pad": false,
   "sections": [{ "id": "section:series", "title": "Series" }],
   "rows": [
     { "title": "Popular", "strip": true, "cards": [{ "id": "film:1", "title": "A film", "detail": "2024", "image": "" }] }

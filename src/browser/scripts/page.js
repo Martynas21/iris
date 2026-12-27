@@ -1,5 +1,5 @@
 // Carries out one action on the page, and returns what it found or what Iris should do next.
-({ action, argument }, sites, openScreen) => {
+({ action, argument }, sites, openScreen, fields) => {
   // How long a page gets to show something that its site's script knows.
   const PATIENCE = 2000;
   // Sites change, and what still works shouldn't break along with what doesn't.
@@ -176,6 +176,7 @@
         details: null,
         ...page,
         ...attempt(() => fallback(page)),
+        field: attempt(() => fields.focused()) ?? null,
         player: player && { ...player, video: undefined },
       };
     },
@@ -235,7 +236,7 @@
       const at = pointer();
       at.x = clamp(at.x + argument.x * innerWidth, innerWidth - 1);
       at.y = clamp(at.y + argument.y * innerWidth, innerHeight - 1);
-      return { move_to: pointer() };
+      return { move_to: { ...pointer(), field: attempt(() => fields.at(at)) ?? null } };
     },
     tap() {
       window.irisRefusal = new Promise((resolve) => {
@@ -244,6 +245,9 @@
       });
       return { click: pointer() };
     },
+    get_field: () => fields.focused(),
+    type: () => (fields.focus(argument.field) ? { insert: argument.text } : { done: "no_field" }),
+    enter: () => (fields.focus(argument) ? { press_enter: null } : { done: "no_field" }),
     async fullscreen() {
       let element = document.documentElement;
       if (argument === "retry") {

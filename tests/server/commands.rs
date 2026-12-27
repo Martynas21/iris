@@ -408,6 +408,7 @@ async fn phones_can_read_the_page_and_tell_whether_it_is_home() {
         assert_eq!(response.status(), StatusCode::OK);
         let mut expected = page;
         expected["home"] = is_home.into();
+        expected["field"] = Value::Null;
         let read: Value = serde_json::from_str(&text(response).await).unwrap();
         assert_eq!(read, expected);
     }
@@ -727,4 +728,90 @@ async fn a_tab_that_closes_itself_leads_back_to_its_opener() {
     assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
     assert!(browser.take("Target.createTarget").is_empty());
     assert_eq!(browser.tabs(), ["tab-1"]);
+}
+
+fn field() -> Value {
+    json!({ "id": "1:1", "label": "Make", "text": "Audi", "kind": "text" })
+}
+
+/// The keys and text that the page got, and when its script ran.
+fn typed(browser: &FakeBrowser) -> Vec<Value> {
+    let calls = browser.take_calls().into_iter();
+    calls
+        .filter_map(|(method, params)| match method.as_str() {
+            "Runtime.evaluate" => Some(json!("script")),
+            "Input.dispatchKeyEvent" | "Input.insertText" => Some(params),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn typing_replaces_what_is_in_the_field() {
+    let (iris, browser) = iris_with_tv().await;
+    let all = json!({ "type": "rawKeyDown", "commands": ["selectAll"] });
+    let delete = json!({ "type": "rawKeyDown", "commands": ["deleteBackward"] });
+    // Inserting nothing would leave the old text.
+    for (text, last) in [("BMW", json!({ "text": "BMW" })), ("", delete)] {
+        browser.answer("type", json!({ "insert": text }));
+        let command = json!({ "command": "type", "field": "1:1", "text": text });
+        assert_eq!(iris.command(command).await, Ok(json!("done")));
+        assert_eq!(typed(&browser), [json!("script"), all.clone(), last]);
+    }
+    browser.answer("type", json!({ "done": "no_field" }));
+    let command = json!({ "command": "type", "field": "1:1", "text": "a" });
+    assert_eq!(iris.command(command).await, Ok(json!("no_field")));
+    assert_eq!(typed(&browser), ["script"]);
+}
+
+#[tokio::test]
+async fn enter_is_a_real_key() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("enter", json!({ "press_enter": null }));
+    let command = json!({ "command": "enter", "field": "1:1" });
+    assert_eq!(iris.command(command).await, Ok(json!("done")));
+    let key = json!({ "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 });
+    let (mut down, mut up) = (key.clone(), key);
+    down["type"] = "keyDown".into();
+    down["text"] = "\r".into();
+    up["type"] = "keyUp".into();
+    assert_eq!(typed(&browser), [json!("script"), down, up]);
+}
+
+#[tokio::test]
+async fn texts_from_two_requests_do_not_mix() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("type", json!({ "insert": "BMW" }));
+    let slow = Duration::from_millis(50);
+    browser.answer_late("Input.dispatchKeyEvent", json!({}), slow);
+    let type_it = || iris.command(json!({ "command": "type", "field": "1:1", "text": "BMW" }));
+    let (first, second) = tokio::join!(type_it(), type_it());
+    assert!(first.is_ok() && second.is_ok());
+    let steps = typed(&browser);
+    assert_eq!(steps.len(), 6);
+    assert_eq!(steps[..3], steps[3..]);
+}
+
+#[tokio::test]
+async fn the_pointer_and_a_tap_answer_with_a_field() {
+    let (iris, browser) = iris_with_tv().await;
+    let over = json!({ "move_to": { "x": 3, "y": 4, "field": field() } });
+    browser.answer("point", over);
+    browser.answer("tap", json!({ "click": { "x": 3, "y": 4 } }));
+    browser.answer("fullscreen", json!({ "done": "done" }));
+    browser.answer("get_field", field());
+    let answer = async |command: Value| -> Value {
+        let headers = [(header::HOST, LOCALHOST)];
+        let response = iris.post(MAC, "/api/command", &headers, command).await;
+        serde_json::from_str(&text(response).await).unwrap()
+    };
+    let expected = json!({ "status": "done", "field": field() });
+    let point = json!({ "command": "point", "x": 0.1, "y": 0.1 });
+    assert_eq!(answer(point).await, expected);
+    assert_eq!(answer(json!({ "command": "tap" })).await, expected);
+
+    // A page that's leaving can't answer, but the tap has worked.
+    browser.fail("get_field", "gone");
+    let tap = answer(json!({ "command": "tap" })).await;
+    assert_eq!(tap, json!({ "status": "done" }));
 }

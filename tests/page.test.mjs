@@ -12,8 +12,8 @@ const OTHER = "https://app.example/";
 const FALLBACK = "On the TV";
 
 const source = (name) => readFile(new URL(`../src/browser/scripts/${name}`, import.meta.url), "utf8");
-const [script, youtube, netflix, screen] = await Promise.all(["page.js", "youtube.js", "netflix.js", "screen.js"].map(source));
-const PAGE = `(request) => (${script})(request, [${youtube},${netflix}],${screen})`;
+const [script, youtube, netflix, screen, fields] = await Promise.all(["page.js", "youtube.js", "netflix.js", "screen.js", "fields.js"].map(source));
+const PAGE = `(request) => (${script})(request, [${youtube},${netflix}],${screen},${fields})`;
 
 let chrome;
 let tab;
@@ -41,7 +41,7 @@ async function open(url, body) {
 const { home, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
 
 function checkShape(value, example = EXAMPLE, path = "page") {
-  if (value === null && ["page.details", "page.player"].includes(path)) return;
+  if (value === null && ["page.details", "page.field", "page.player"].includes(path)) return;
   if (Array.isArray(example)) {
     assert.ok(Array.isArray(value), `${path} isn't a list`);
     value.forEach((item, index) => checkShape(item, example[0], `${path}[${index}]`));
@@ -504,8 +504,8 @@ test("sections and searches lead to the site's own pages", async () => {
 test("the pointer starts in the middle and stays on the screen", async () => {
   await open(OTHER, "<p>Text</p>");
   assert.deepEqual(await act("tap"), { click: { x: 640, y: 360 } });
-  assert.deepEqual(await act("point", { x: 0.1, y: -0.1 }), { move_to: { x: 768, y: 232 } });
-  assert.deepEqual(await act("point", { x: 5, y: 5 }), { move_to: { x: 1279, y: 719 } });
+  assert.deepEqual(await act("point", { x: 0.1, y: -0.1 }), { move_to: { x: 768, y: 232, field: null } });
+  assert.deepEqual(await act("point", { x: 5, y: 5 }), { move_to: { x: 1279, y: 719, field: null } });
   assert.deepEqual(await act("wheel", 0.5), { wheel: { x: 1279, y: 719, by: 360 } });
 });
 
@@ -551,4 +551,114 @@ test("a tap on a site's own fullscreen button is retried with the same element, 
   await act("point", { x: 0, y: 0 });
   assert.equal(await tab.evaluate("document.querySelector('#iris-pointer').parentElement.id"), "player");
   await tab.evaluate("document.exitFullscreen()");
+});
+
+const FIELD = `<label for="price">Max price</label><input id="price" type="number" value="12000">`;
+const focus = (selector) => tab.run((selector) => document.querySelector(selector).focus(), selector);
+
+test("the focused field is described", async () => {
+  await open(OTHER, FIELD);
+  assert.equal((await read()).field, null);
+  await focus("#price");
+  const { id, ...field } = (await read()).field;
+  assert.deepEqual(field, { label: "Max price", text: "12000", kind: "decimal" });
+  assert.equal((await read()).field.id, id);
+  assert.deepEqual(await act("get_field"), { id, ...field });
+});
+
+test("a field on another page has another ID", async () => {
+  const ids = [];
+  for (const url of [OTHER, `${OTHER}next`]) {
+    await open(url, FIELD);
+    await focus("#price");
+    ids.push((await read()).field.id);
+  }
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test("fields are named by what's around them", async () => {
+  const names = [
+    [`<input aria-label="By label" aria-labelledby="other" placeholder="no"><b id="other">no</b>`, "By label"],
+    [`<b id="other">By another</b><input aria-labelledby="other" placeholder="no">`, "By another"],
+    [`<label>Around <input placeholder="no"></label>`, "Around"],
+    [`<input placeholder="Inside" title="no">`, "Inside"],
+    [`<input title="On hover" name="no">`, "On hover"],
+    [`<input name="q">`, "q"],
+    [`<input>`, ""],
+  ];
+  for (const [body, label] of names) {
+    await open(OTHER, body);
+    await focus("input");
+    assert.equal((await read()).field.label, label);
+  }
+});
+
+test("a password's text stays in the page", async () => {
+  await open(OTHER, `<input type="password" value="secret">`);
+  await focus("input");
+  const { field } = await read();
+  assert.equal(field.kind, "password");
+  assert.equal(field.text, "");
+  assert.deepEqual(await act("type", { field: field.id, text: "a" }), { done: "no_field" });
+});
+
+test("only what can be typed into is a field", async () => {
+  const types = ["checkbox", "radio", "button", "submit", "range", "color", "file", "date"];
+  const others = [...types.map((type) => `<input type="${type}">`), "<input readonly>", "<button>Go</button>", `<p tabindex="0">Text</p>`];
+  for (const body of others) {
+    await open(OTHER, body);
+    await focus("input, button, p");
+    assert.equal((await read()).field, null, body);
+  }
+  for (const [body, text, kind] of [
+    ["<textarea>One</textarea>", "One", "text"],
+    ["<p contenteditable>Two</p>", "Two", "text"],
+    [`<input type="search" value="Three">`, "Three", "search"],
+    [`<input inputmode="numeric" value="4">`, "4", "numeric"],
+  ]) {
+    await open(OTHER, body);
+    await focus("textarea, p, input");
+    const { field } = await read();
+    assert.deepEqual([field?.text, field?.kind], [text, kind], body);
+  }
+  await open(OTHER, `<search-box></search-box><script>
+    document.querySelector("search-box").attachShadow({ mode: "open" }).innerHTML = "<input value='Inside'>";
+    document.querySelector("search-box").shadowRoot.querySelector("input").focus();
+  </script>`);
+  assert.equal((await read()).field.text, "Inside");
+});
+
+test("the pointer says which field it's over", async () => {
+  await open(OTHER, `
+    <input aria-label="Make" style="position:fixed;left:600px;top:340px;width:80px;height:40px">
+    <label for="model" style="position:fixed;left:600px;top:500px;width:80px;height:40px">Model</label><input id="model">
+    <input disabled style="position:fixed;left:200px;top:340px;width:80px;height:40px">`);
+  const over = async (x, y) => (await act("point", { x: x / 1280, y: y / 1280 })).move_to.field?.label;
+  assert.equal(await over(0, 0), "Make");
+  assert.equal(await over(0, 160), "Model");
+  assert.equal(await over(-400, -160), undefined);
+  assert.equal(await over(200, 0), undefined);
+});
+
+test("text is typed only into the field it's for", async () => {
+  await open(OTHER, `${FIELD}<input id="other">`);
+  await focus("#price");
+  const { id } = (await read()).field;
+  await focus("#other");
+  assert.deepEqual(await act("type", { field: id, text: "BMW" }), { insert: "BMW" });
+  assert.equal(await tab.evaluate("document.activeElement.id"), "price");
+  assert.deepEqual(await act("enter", id), { press_enter: null });
+  await tab.evaluate(`document.querySelector("#price").remove()`);
+  assert.deepEqual(await act("type", { field: id, text: "BMW" }), { done: "no_field" });
+  assert.deepEqual(await act("enter", id), { done: "no_field" });
+});
+
+test("a focused frame can be typed into", async () => {
+  await open(OTHER, `<iframe sandbox srcdoc="<input>"></iframe><button>Other</button>`);
+  await focus("iframe");
+  assert.deepEqual((await read()).field, { id: "frame", label: "", text: "", kind: "frame" });
+  assert.deepEqual(await act("type", { field: "frame", text: "a" }), { insert: "a" });
+  assert.deepEqual(await act("enter", "frame"), { press_enter: null });
+  await focus("button");
+  assert.deepEqual(await act("type", { field: "frame", text: "a" }), { done: "no_field" });
 });

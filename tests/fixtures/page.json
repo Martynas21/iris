@@ -7,6 +7,7 @@
   "rows": [
     { "title": "Popular", "strip": true, "cards": [{ "id": "film:1", "title": "A film", "detail": "2024", "image": "" }] }
   ],
+  "field": { "id": "1:1", "label": "Max price", "text": "15000", "kind": "decimal" },
   "details": {
     "title": "A film",
     "image": "",

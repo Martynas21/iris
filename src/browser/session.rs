@@ -25,7 +25,7 @@ use super::{
 use crate::{
     config::Config,
     platform,
-    protocol::{Page, Status},
+    protocol::{Field, Outcome, Page, Status},
 };
 
 /// How long the home page's scripts get. Its closing animation takes 900 ms.
@@ -33,6 +33,9 @@ const HOME_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// How long a tap or a resumed video waits for the page to fill the screen.
 const FILL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a tap waits to hear which field it led to. A page that's still loading can't say.
+const FIELD_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 struct Tab {
@@ -64,6 +67,8 @@ pub struct Session {
     /// The volume last set from a phone, to carry over to other pages.
     audio: Mutex<Option<Audio>>,
     fullscreen: Mutex<Fullscreen>,
+    /// Held from finding a field until its text is in, so that two texts don't mix.
+    typing: Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -138,6 +143,7 @@ impl Session {
             navigations: AtomicU64::new(0),
             audio: Mutex::new(None),
             fullscreen: Mutex::new(Fullscreen::default()),
+            typing: Mutex::new(()),
         })
     }
 
@@ -278,16 +284,32 @@ impl Session {
     }
 
     /// Has the page do something, and does what the page leaves to Iris.
-    pub async fn act(&self, action: &PageAction) -> Result<Status> {
-        let status = self.carry_out(action).await?;
-        if matches!(action, PageAction::Tap | PageAction::Select(_)) {
+    pub async fn act(&self, action: &PageAction) -> Result<Outcome> {
+        let mut outcome = self.carry_out(action).await?;
+        if matches!(
+            action,
+            PageAction::Tap | PageAction::Select(_) | PageAction::Enter(_)
+        ) {
             // One that's missed now is found when the page is next read.
             let _ = self.follow_new_tab().await;
         }
-        Ok(status)
+        if *action == PageAction::Tap {
+            let focused = self.run_action::<Option<Field>>(&PageAction::GetField);
+            // The tap itself has worked, even if the page is leaving and can't answer.
+            outcome.field = timeout(FIELD_TIMEOUT, focused)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+        }
+        Ok(outcome)
     }
 
-    async fn carry_out(&self, action: &PageAction) -> Result<Status> {
+    async fn carry_out(&self, action: &PageAction) -> Result<Outcome> {
+        let _typing = match action {
+            PageAction::Type { .. } | PageAction::Enter(_) => Some(self.typing.lock().await),
+            _ => None,
+        };
         let navigation = self.navigations.load(Ordering::Relaxed);
         match self.run_action(action).await? {
             Reaction::Done(status) => {
@@ -296,7 +318,7 @@ impl Session {
                     let fill = self.decide_fullscreen(FullscreenChange::Fill);
                     let _ = timeout(FILL_TIMEOUT, fill).await;
                 }
-                return Ok(status);
+                return Ok(status.into());
             }
             Reaction::Navigate(url) => {
                 self.glide.stop();
@@ -309,13 +331,17 @@ impl Session {
                     Ordering::Relaxed,
                 );
                 return match is_latest {
-                    Ok(_) => self.load(&url, next).await,
-                    Err(_) => Ok(Status::Done),
+                    Ok(_) => self.load(&url, next).await.map(Outcome::from),
+                    Err(_) => Ok(Status::Done.into()),
                 };
             }
-            Reaction::MoveTo { x, y } => {
+            Reaction::MoveTo { x, y, field } => {
                 self.send_mouse([json!({ "type": "mouseMoved", "x": x, "y": y })])
                     .await?;
+                return Ok(Outcome {
+                    status: Status::Done,
+                    field,
+                });
             }
             Reaction::Click { x, y } => {
                 // Or the page would move away under the pointer.
@@ -336,8 +362,33 @@ impl Session {
             Reaction::Wheel { x, y, by } => {
                 self.glide.push(self.connect().await?, x, y, by);
             }
+            Reaction::Insert(text) => self.replace_text(&text).await?,
+            Reaction::PressEnter => {
+                let key = |kind| json!({ "type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 });
+                let mut down = key("keyDown");
+                // Without this, forms aren't sent.
+                down["text"] = "\r".into();
+                let tab = self.connect().await?;
+                for event in [down, key("keyUp")] {
+                    tab.run("Input.dispatchKeyEvent", event).await?;
+                }
+            }
         }
-        Ok(Status::Done)
+        Ok(Status::Done.into())
+    }
+
+    /// Replaces the text of whatever is focused, even inside another site's frame.
+    async fn replace_text(&self, text: &str) -> Result<()> {
+        let tab = self.connect().await?;
+        let edit = |command| json!({ "type": "rawKeyDown", "commands": [command] });
+        tab.run("Input.dispatchKeyEvent", edit("selectAll")).await?;
+        if text.is_empty() {
+            // Inserting nothing would leave the old text.
+            tab.run("Input.dispatchKeyEvent", edit("deleteBackward"))
+                .await
+        } else {
+            tab.run("Input.insertText", json!({ "text": text })).await
+        }
     }
 
     async fn send_mouse(&self, events: impl IntoIterator<Item = Value>) -> Result<()> {

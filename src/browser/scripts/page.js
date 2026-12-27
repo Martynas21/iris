@@ -53,6 +53,25 @@
   };
   const hadAudio = ({ video, isComplete }) => window.irisAudio?.video === video && window.irisAudio.isComplete === isComplete;
 
+  // Sends the page's sound to the TV, whatever the computer's own output is. Runs on every read, because
+  // videos come and go, and so does the TV.
+  const playOnTv = async () => {
+    if (window.irisRouting || !navigator.mediaDevices) return;
+    window.irisRouting = true;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const tv = devices.find(({ kind, deviceId, label }) => kind === "audiooutput" && deviceId !== "default" && label.endsWith("(HDMI)"));
+      // An empty ID is the computer's own output.
+      const id = tv?.deviceId ?? "";
+      const elsewhere = [...document.querySelectorAll("video, audio")].filter((media) => media.sinkId !== id);
+      await Promise.all(elsewhere.map((media) => media.setSinkId(id)));
+    } catch (error) {
+      console.warn("Iris:", error);
+    } finally {
+      window.irisRouting = false;
+    }
+  };
+
   const screen = () => openScreen(attempt(() => site?.known()) ?? [], isWatching());
   // Lists whatever is on the screen when the site's script finds nothing, or a popup is in the way.
   const fallback = (page) => {
@@ -167,6 +186,7 @@
       const watching = isWatching();
       const fullscreen = Boolean(document.fullscreenElement);
       if (fullscreen) noteFullscreen();
+      void playOnTv();
       attempt(() => site?.arrange?.(largestVideo()));
       const player = watching ? openPlayer() : null;
       if (argument && player && !hadAudio(player)) {

@@ -13,6 +13,8 @@ Apps stay open in tabs of their own, so switching between them is instant and ea
 Leaving an app pauses its video. The first five in `iris.toml` load behind the home page when Iris
 starts, and the others when they're first opened.
 
+Videos play their sound on the TV when it's connected over HDMI, whatever the Mac's own sound output is.
+
 Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.
 
 ## Use

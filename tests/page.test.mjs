@@ -422,6 +422,32 @@ test("the remembered volume carries over to the next video on the same page", as
   assert.equal((await read(audio)).player.level, 40);
 });
 
+test("sound goes to the TV over HDMI, and back to the default when it's unplugged", async () => {
+  await open(OTHER, `<video style="width:100vw;height:100vh"></video>`);
+  await tab.evaluate(`{
+    const output = (deviceId, label) => ({ kind: "audiooutput", deviceId, label });
+    window.outputs = [output("default", "Default - TV (HDMI)"), output("speakers", "Speakers (Built-in)"), output("tv", "TV (HDMI)")];
+    navigator.mediaDevices.enumerateDevices = async () => window.outputs;
+    window.changes = 0;
+    HTMLMediaElement.prototype.setSinkId = async function (id) {
+      window.changes++;
+      Object.defineProperty(this, "sinkId", { value: id, configurable: true });
+    };
+  }`);
+  const playsOn = (id) => tab.waitFor((id) => [...document.querySelectorAll("video")].every((video) => video.sinkId === id), 1000, id);
+  await read();
+  assert.ok(await playsOn("tv"));
+  await read();
+  assert.equal(await tab.evaluate("window.changes"), 1);
+  // A video that's added later is sent there too.
+  await tab.evaluate(`document.body.append(document.createElement("video"))`);
+  await read();
+  assert.ok(await playsOn("tv"));
+  await tab.evaluate("window.outputs.pop()");
+  await read();
+  assert.ok(await playsOn(""));
+});
+
 test("a page without a video has no player", async () => {
   await open(OTHER, "<p>Text</p>");
   assert.equal((await read()).player, null);

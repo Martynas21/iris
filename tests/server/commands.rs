@@ -229,6 +229,19 @@ async fn setting_or_restoring_the_volume_counts_as_the_users_own() {
 }
 
 #[tokio::test]
+async fn pages_may_choose_where_sound_plays_but_need_not_be_able_to() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.fail("Browser.setPermission", "not supported");
+    let skip = json!({ "command": "skip", "seconds": 10 });
+    browser.answer("skip", json!({ "done": "done" }));
+    assert!(iris.command(skip).await.is_ok());
+    assert_eq!(
+        browser.take("Browser.setPermission"),
+        [json!({ "permission": { "name": "speaker-selection" }, "setting": "granted" })]
+    );
+}
+
+#[tokio::test]
 async fn volume_changes_from_two_phones_take_turns() {
     let (iris, browser) = iris_with_tv().await;
     let audio = json!({ "level": 50, "muted": false });

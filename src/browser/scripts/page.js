@@ -68,11 +68,17 @@
     return cards.length ? { details: null, rows: [{ title: "On the TV", strip: false, cards }] } : {};
   };
 
-  // Remembers that this page has filled the screen, until it's left.
+  // Remembers that this page has filled the screen, until it's left or another tab covers it.
   const noteFullscreen = () => {
     if (window.irisFullscreen) return;
     window.irisFullscreen = true;
-    addEventListener("pagehide", () => { window.irisFullscreen = false; }, { once: true });
+    const noted = new AbortController();
+    const forget = () => {
+      window.irisFullscreen = false;
+      noted.abort();
+    };
+    addEventListener("pagehide", forget, { signal: noted.signal });
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") forget(); }, { signal: noted.signal });
   };
 
   const pointer = () => {

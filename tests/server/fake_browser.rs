@@ -35,6 +35,7 @@ struct Browser {
     tabs: Vec<String>,
     /// Which tab opened another, by the ID of the other.
     openers: HashMap<String, String>,
+    urls: HashMap<String, String>,
     opened: usize,
     /// How many times a tab has been connected to.
     connections: usize,
@@ -61,6 +62,7 @@ impl FakeBrowser {
             port,
             tabs: vec!["restored".into()],
             openers: HashMap::new(),
+            urls: HashMap::new(),
             opened: 0,
             connections: 0,
             last_used_tab: String::new(),
@@ -115,6 +117,11 @@ impl FakeBrowser {
         self.state.lock().unwrap().tabs.clear();
         // Iris hears of it a moment later.
         sleep(Duration::from_millis(100)).await;
+    }
+
+    pub fn set_url(&self, tab: &str, url: &str) {
+        let mut browser = self.state.lock().unwrap();
+        browser.urls.insert(tab.to_owned(), url.to_owned());
     }
 
     pub fn open_tab(&self) -> String {
@@ -254,7 +261,10 @@ impl Browser {
             }
             "Target.getTargets" => {
                 let info = |id: &String| {
-                    let mut info = json!({ "targetId": id, "type": "page" });
+                    let mut info = json!({ "targetId": id, "type": "page", "url": "" });
+                    if let Some(url) = self.urls.get(id) {
+                        info["url"] = json!(url);
+                    }
                     if let Some(opener) = self.openers.get(id) {
                         info["openerId"] = json!(opener);
                     }

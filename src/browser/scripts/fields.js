@@ -1,7 +1,7 @@
 // Finds what can be typed into, for a phone to do the typing.
 (() => {
   // Which keyboard the phone shows for each type of input. The other types can't be typed into.
-  const KINDS = { text: "text", search: "search", tel: "tel", url: "url", email: "email", number: "decimal", password: "password" };
+  const KINDS = { text: "text", search: "search", tel: "tel", url: "url", email: "email", number: "decimal" };
   const FRAME = "frame";
 
   // These also look inside web components.
@@ -21,16 +21,22 @@
     return element;
   };
 
+  // A site can show a password as ordinary text.
+  const isPassword = (element) => {
+    if (element.type === "password") known.passwords.add(element);
+    return known.passwords.has(element) || /\b(current|new)-password\b/.test(element.autocomplete);
+  };
   const kindOf = (element) => {
     if (element.isContentEditable) return "text";
     if (!element.matches("input, textarea") || element.matches(":disabled, :read-only")) return undefined;
+    if (isPassword(element)) return "password";
     const kind = element.matches("textarea") ? "text" : KINDS[element.type];
-    const isKnown = kind && kind !== "password" && Object.values(KINDS).concat("numeric").includes(element.inputMode);
+    const isKnown = kind && Object.values(KINDS).concat("numeric").includes(element.inputMode);
     return isKnown ? element.inputMode : kind;
   };
 
   // An ID means the same element for as long as the page is there, and nothing on any other page.
-  const known = (window.irisFields ??= { ids: new WeakMap(), elements: new Map() });
+  const known = (window.irisFields ??= { ids: new WeakMap(), elements: new Map(), passwords: new WeakSet() });
   const idOf = (element) => {
     if (!known.ids.has(element)) {
       const id = `${performance.timeOrigin}:${known.elements.size + 1}`;
@@ -131,7 +137,7 @@
       const kind = element?.isConnected && kindOf(element);
       if (!kind || kind === "password") return false;
       if (active() !== element) element.focus();
-      return true;
+      return active() === element;
     },
   };
 })()

@@ -12,6 +12,7 @@ use tokio::{
     sync::Mutex,
     time::{sleep, timeout},
 };
+use url::Url;
 
 use super::{
     audio::{Audio, VolumeChange},
@@ -454,19 +455,32 @@ impl Session {
         // Held throughout, so that no tab is followed twice.
         let mut open = self.tabs.lock().await;
         let browser = self.devtools.browser().await?;
-        let current = open.last().map(|tab| tab.id.clone());
-        let mut new = tabs(&browser)
-            .await?
-            .into_iter()
-            .filter(|tab| tab.opener_id.is_some() && tab.opener_id == current);
-        let Some(followed) = new.next() else {
-            return Ok(());
-        };
-        self.glide.stop();
-        open.push(Tab::new(followed.target_id));
-        // Otherwise, going back would lead to these, which are mostly adverts.
-        for other in new {
-            close_tab(&browser, &other.target_id).await;
+        let all = tabs(&browser).await?;
+        let mut new = opened_by(&open, &all);
+        let current = open.last().map(|tab| &tab.id);
+        let site = all
+            .iter()
+            .find(|tab| Some(&tab.target_id) == current)
+            .and_then(site_of);
+        let is_next = |tab: &&TargetInfo| tab.opener_id.as_ref() == current;
+        // Of several, the others are mostly adverts.
+        let followed = new
+            .iter()
+            .position(|tab| is_next(tab) && site.is_some() && site_of(tab) == site)
+            .or_else(|| new.iter().position(is_next))
+            .map(|index| new.remove(index));
+        if let Some(followed) = followed {
+            self.glide.stop();
+            open.push(Tab::new(followed.target_id.clone()));
+        }
+        // Otherwise, going back would lead to these, or they'd cover the one on the TV.
+        if !new.is_empty() {
+            for other in new {
+                close_tab(&browser, &other.target_id).await;
+            }
+            if let Some(tab) = open.last() {
+                activate_tab(&browser, &tab.id).await;
+            }
         }
         Ok(())
     }
@@ -477,27 +491,33 @@ impl Session {
         if open.len() < 2 {
             return Ok(false);
         }
-        self.close_newest_tabs(&mut open, 1).await?;
+        let left = open.len() - 1;
+        self.keep_tabs(&mut open, left).await?;
         Ok(true)
     }
 
     /// Leaves only Iris's own tab.
     async fn close_new_tabs(&self) -> Result<()> {
         let mut open = self.tabs.lock().await;
-        let count = open.len() - 1;
-        if count > 0 {
-            self.close_newest_tabs(&mut open, count).await?;
-        }
-        Ok(())
+        self.keep_tabs(&mut open, 1).await
     }
 
-    /// Closes this many of the newest tabs, and shows the one before them.
-    async fn close_newest_tabs(&self, open: &mut Vec<Tab>, count: usize) -> Result<()> {
+    /// Closes all but this many of the oldest tabs, and any that weren't followed. Shows the last one
+    /// that's left.
+    async fn keep_tabs(&self, open: &mut Vec<Tab>, count: usize) -> Result<()> {
         let browser = self.devtools.browser().await?;
-        for tab in open.drain(open.len() - count..) {
-            close_tab(&browser, &tab.id).await;
+        let all = tabs(&browser).await?;
+        let mut closing: Vec<_> = opened_by(open, &all)
+            .into_iter()
+            .map(|tab| tab.target_id.clone())
+            .collect();
+        closing.extend(open.drain(count..).map(|tab| tab.id));
+        for id in &closing {
+            close_tab(&browser, id).await;
         }
-        if let Some(tab) = open.last() {
+        if !closing.is_empty()
+            && let Some(tab) = open.last()
+        {
             activate_tab(&browser, &tab.id).await;
         }
         Ok(())
@@ -590,6 +610,22 @@ async fn close_tab(browser: &Connection, id: &TargetId) {
     if let Err(error) = browser.run("Target.closeTarget", params).await {
         eprintln!("could not close a tab: {error:#}");
     }
+}
+
+/// The tabs that were opened by these, but aren't among them.
+fn opened_by<'a>(open: &[Tab], all: &'a [TargetInfo]) -> Vec<&'a TargetInfo> {
+    let is_open = |id: &TargetId| open.iter().any(|tab| tab.id == *id);
+    all.iter()
+        .filter(|tab| !is_open(&tab.target_id) && tab.opener_id.as_ref().is_some_and(is_open))
+        .collect()
+}
+
+/// The end of the host's name, which is usually the same all over a site.
+fn site_of(tab: &TargetInfo) -> Option<String> {
+    let url = Url::parse(&tab.url).ok()?;
+    let mut parts: Vec<_> = url.host_str()?.rsplit('.').take(2).collect();
+    parts.reverse();
+    Some(parts.join("."))
 }
 
 async fn tabs(browser: &Connection) -> Result<Vec<TargetInfo>> {

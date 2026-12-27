@@ -4,7 +4,7 @@ import { readPage, send } from "./api.js";
 import { forgetCards, showRows } from "./cards.js";
 import { flash, layOut, pathWidth, startLandscape } from "./landscape.js";
 import { closeIris, iris, openIris } from "./opening.js";
-import { movePointer } from "./touchpad.js";
+import { lastUsed, movePointer } from "./touchpad.js";
 import { closeTyping, showField } from "./typing.js";
 import { body, choice, clamp, draggable, find, learn, make, root, say, setText, show, showHints, shown, time } from "./view.js";
 
@@ -18,6 +18,7 @@ let touchpad = false;
 // Whether it opened by itself, and whether someone has closed it since the home page.
 let isPadAutomatic = false;
 let isPadUnwanted = false;
+let padOpenedAt = 0;
 
 // Commands
 const problems = {
@@ -537,7 +538,10 @@ function showPage(latest, isCurrent) {
     }
     if (home || !page || (isPadAutomatic && !pad)) touchpad = isPadAutomatic = false;
     if (home) isPadUnwanted = false;
-    else if (pad && !touchpad && !isPadUnwanted && !latest.player) touchpad = isPadAutomatic = true;
+    else if (pad && !touchpad && !isPadUnwanted && !latest.player) {
+      touchpad = isPadAutomatic = true;
+    }
+    padOpenedAt = performance.now();
     if (asked && !home) learned.set(url, asked);
     asked = "";
     place = newPlace;
@@ -554,6 +558,8 @@ function showPage(latest, isCurrent) {
     find("#next").ariaDisabled = null;
     returnTo = places.get(place) || null;
   }
+  // A video often appears after its page. Once the touchpad is in use, it stays.
+  if (isPadAutomatic && latest.player && lastUsed() < padOpenedAt) touchpad = isPadAutomatic = false;
   if (hasMoved) jumpedAt = -Infinity;
   if (hasMoved || !player || !latest.player) acceptPlayer(latest.player);
   else if (isCurrent && !volume.classList.contains("held") && wantedLevel === null) acceptPlayer(latest.player);

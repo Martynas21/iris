@@ -756,3 +756,41 @@ test("a label around a dropdown is read without its options", async () => {
   await open(OTHER, `<label>Make <select style="position:fixed;left:600px;top:340px;width:100px;height:40px"><option>Any</option></select></label>`);
   assert.equal((await act("tap")).choose[0].title, "Make");
 });
+
+test("a password that's shown on the TV still stays in the page", async () => {
+  await open(OTHER, `<input type="password" value="secret">`);
+  await focus("input");
+  await read();
+  await tab.evaluate(`document.querySelector("input").type = "text"`);
+  assert.deepEqual([(await read()).field.kind, (await read()).field.text], ["password", ""]);
+  await open(OTHER, `<input autocomplete="current-password" value="secret">`);
+  await focus("input");
+  assert.equal((await read()).field.text, "");
+});
+
+test("nothing is typed into a field that can't be focused", async () => {
+  await open(OTHER, `${FIELD}<input id="other">`);
+  await focus("#price");
+  const { id } = (await read()).field;
+  await tab.evaluate(`document.querySelector("#price").style.display = "none"`);
+  await focus("#other");
+  assert.deepEqual(await act("type", { field: id, text: "1" }), { done: "no_field" });
+});
+
+test("a page that another tab covered fills the screen again", async () => {
+  await open(OTHER, "<p>Text</p>");
+  const change = async (argument) => {
+    const expression = `(${PAGE})(${JSON.stringify({ action: "fullscreen", argument })})`;
+    const { result } = await tab.command("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true });
+    return result.value;
+  };
+  await change("toggle");
+  await tab.evaluate("document.exitFullscreen()");
+  await tab.evaluate(`{
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.visibilityState;
+  }`);
+  assert.deepEqual(await change("restore"), { done: "fullscreen" });
+  await change("toggle");
+});

@@ -216,6 +216,8 @@ pub struct TargetInfo {
     pub target_id: TargetId,
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(default)]
+    pub url: String,
     /// The tab that opened this one.
     pub opener_id: Option<TargetId>,
 }

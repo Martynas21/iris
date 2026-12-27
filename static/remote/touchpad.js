@@ -11,6 +11,8 @@ const taps = [];
 const touches = new Map();
 let dragged = false;
 let fingers = 0;
+let usedAt = -Infinity;
+export const lastUsed = () => usedAt;
 
 function showFinger({ clientX, clientY }) {
   const box = pad.getBoundingClientRect();
@@ -19,6 +21,7 @@ function showFinger({ clientX, clientY }) {
 }
 pad.addEventListener("pointerdown", (event) => {
   pad.setPointerCapture(event.pointerId);
+  usedAt = performance.now();
   if (!touches.size) { dragged = false; fingers = 0; }
   touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
   fingers = Math.max(fingers, touches.size);

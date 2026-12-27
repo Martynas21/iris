@@ -57,7 +57,8 @@ async fn opening_a_tile_closes_the_home_page_first() {
     let (iris, browser) = iris_with_tv().await;
     let open = json!({ "command": "open", "tile": "<B>films</B>" });
     assert_eq!(iris.command(open).await, Ok(json!("opened")));
-    let calls = browser.take_calls();
+    let mut calls = browser.take_calls();
+    calls.retain(|(method, _)| method != "Target.getTargets");
     let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
     assert_eq!(methods, ["Runtime.evaluate", "Page.navigate"]);
     let script = calls[0].1["expression"].as_str().unwrap();
@@ -832,4 +833,47 @@ async fn a_dropdown_is_answered_with_its_options_and_not_clicked() {
     let answer: Value = serde_json::from_str(&text(response).await).unwrap();
     assert_eq!(answer, json!({ "status": "done", "menus": menus }));
     assert!(browser.take("Input.dispatchMouseEvent").is_empty());
+}
+
+#[tokio::test]
+async fn an_advert_that_opens_behind_a_followed_tab_is_closed() {
+    let start =
+        json!({ "currentIndex": 0, "entries": [{ "id": 7, "url": "https://example.com/car" }] });
+    for (command, left) in [
+        (None, vec!["tab-1", "tab-2"]),
+        (Some("back"), vec!["tab-1"]),
+        (Some("home"), vec!["tab-1"]),
+    ] {
+        let (iris, browser) = iris_with_new_tab().await;
+        browser.answer("read", page(false));
+        browser.answer("Page.getNavigationHistory", start.clone());
+        browser.open_tab_from("tab-1");
+        if let Some(command) = command {
+            iris.command(json!({ "command": command })).await.unwrap();
+        }
+        iris.get(MAC, LOCALHOST, "/api/page").await;
+        assert_eq!(browser.tabs(), left, "{command:?}");
+        assert_eq!(tab_on_tv(&iris, &browser).await, *left.last().unwrap());
+    }
+}
+
+#[tokio::test]
+async fn home_closes_a_tab_that_was_not_followed_yet() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.open_tab_from("tab-1");
+    iris.command(json!({ "command": "home" })).await.unwrap();
+    assert_eq!(browser.tabs(), ["tab-1"]);
+}
+
+#[tokio::test]
+async fn of_several_new_tabs_the_one_on_the_same_site_stays() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("read", page(false));
+    browser.set_url("tab-1", "https://www.cars.example/results");
+    let advert = browser.open_tab_from("tab-1");
+    let listing = browser.open_tab_from("tab-1");
+    browser.set_url(&advert, "https://adverts.example/");
+    browser.set_url(&listing, "https://m.cars.example/car");
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(browser.tabs(), ["tab-1".to_owned(), listing]);
 }

@@ -60,22 +60,26 @@ pad.addEventListener("pointercancel", lift);
 // Or a touch would take the keyboard away.
 pad.addEventListener("mousedown", (event) => event.preventDefault());
 
-// The field that the pointer is over, or that a tap led to.
-async function fieldAfter(command) {
-  const response = await send(command);
-  return response?.ok ? (await response.json()).field : undefined;
+// What the TV says a command led to. If it says nothing, the next look at the page finds out why.
+async function outcomeOf(command) {
+  try {
+    const response = await send(command);
+    return response?.ok ? await response.json() : {};
+  } catch {
+    return {};
+  }
 }
-export async function movePointer() {
+// `onMenus` gets the options of a dropdown that was tapped.
+export async function movePointer(onMenus) {
   const tap = taps.shift();
   const { x, y } = tap ?? moves;
   if (!tap) moves.x = moves.y = 0;
-  if (x || y) {
-    const over = await fieldAfter({ command: "point", x, y }).catch(() => undefined);
-    noteOver(over);
-  }
+  if (x || y) noteOver((await outcomeOf({ command: "point", x, y })).field);
   if (tap) {
     await finishTyping();
-    settleTyping(await fieldAfter({ command: "tap" }).catch(() => undefined));
+    const { field, menus } = await outcomeOf({ command: "tap" });
+    settleTyping(field);
+    if (menus) onMenus(menus);
   }
   if (moves.scroll) {
     const by = moves.scroll;

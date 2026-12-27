@@ -163,6 +163,9 @@ pub struct Outcome {
     /// The field that a tap led to, or that the pointer is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<Field>,
+    /// The options of a dropdown that was tapped, to select one of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub menus: Vec<Menu>,
 }
 
 impl From<Status> for Outcome {
@@ -170,6 +173,7 @@ impl From<Status> for Outcome {
         Self {
             status,
             field: None,
+            menus: Vec::new(),
         }
     }
 }

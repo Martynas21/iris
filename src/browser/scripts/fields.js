@@ -61,7 +61,48 @@
     return { id: idOf(element), label: labelOf(element), text, kind };
   };
 
+  // A dropdown's own list is drawn by the system, where neither the mouse nor the page can reach it.
+  const isDropdown = (element) => element?.matches("select:enabled:not([multiple])") && element.size <= 1;
+  const optionsOf = (select) =>
+    [...select.options].map((option, index) => ({
+      option,
+      index,
+      title: option.label.trim() || "–",
+      // If the options change, the ID no longer matches, so nothing else gets chosen instead.
+      id: `option:${idOf(select)}:${index}:${option.label}`,
+    }));
+
   return {
+    // The options of the dropdown at a point, with a menu for each group of them.
+    choicesAt(point) {
+      const select = elementAt(point);
+      if (!isDropdown(select)) return undefined;
+      const name = labelOf(select) || "Choose";
+      const menus = new Map();
+      for (const { option, title, id } of optionsOf(select)) {
+        const group = option.closest("optgroup");
+        if (option.matches(":disabled") || option.hidden || group?.hidden) continue;
+        if (!menus.has(group)) menus.set(group, { title: group?.label ? `${name} · ${group.label}` : name, options: [] });
+        menus.get(group).options.push({ id, title, on: option.selected });
+      }
+      return menus.size ? [...menus.values()] : undefined;
+    },
+
+    // Returns whether the option is still there.
+    choose(id) {
+      const selects = [...known.elements.values()].map((element) => element.deref()).filter((element) => element?.isConnected && isDropdown(element));
+      for (const select of selects) {
+        const found = optionsOf(select).find((other) => other.id === id);
+        if (!found || found.option.matches(":disabled")) continue;
+        if (select.selectedIndex !== found.index) {
+          select.selectedIndex = found.index;
+          for (const type of ["input", "change"]) select.dispatchEvent(new Event(type, { bubbles: true, composed: type === "input" }));
+        }
+        return true;
+      }
+      return false;
+    },
+
     focused() {
       const element = active();
       // What's inside another site's frame can't be seen from here, but the keyboard gets there.

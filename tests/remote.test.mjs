@@ -779,3 +779,37 @@ test("Go waits for the TV to answer the tap", async () => {
   await until(() => only("enter").length);
   assert.deepEqual(only("type"), [{ command: "type", field: "1:1", text: "9000" }]);
 });
+
+const YEARS = Array.from({ length: 80 }, (_, i) => ({ id: `option:1:2:${i}:${1946 + i}`, title: `Year ${1946 + i}`, on: i === 60 }));
+async function tapDropdown() {
+  iris.command = ({ command }) => json({ status: "done", ...(command === "tap" && { menus: [{ title: "Year", options: YEARS }] }) });
+  await openTouchpad();
+  await touch("touchStart", [100, 200]);
+  await touch("touchEnd");
+  await see(() => document.querySelector("#sheet").open);
+}
+
+test("a dropdown opens as a sheet with the current choice in view, and choosing closes it", async () => {
+  await tapDropdown();
+  const isInView = await tab.run(() => {
+    const box = document.querySelector('#sheet [aria-pressed="true"]').getBoundingClientRect();
+    const sheet = document.querySelector("#sheet").getBoundingClientRect();
+    return box.top >= sheet.top && box.bottom <= sheet.bottom;
+  });
+  assert.equal(isInView, true);
+  iris.commands = [];
+  await press(`#sheet [data-card="${YEARS[62].id}"]`);
+  await until(() => iris.commands.length);
+  assert.deepEqual(iris.commands[0], { command: "select", card: YEARS[62].id });
+  await see(() => !document.querySelector("#sheet").open);
+});
+
+test("a dropdown's sheet stays when the page is read again, even with a new address", async () => {
+  await tapDropdown();
+  iris.shown = { ...BROWSE, url: `${BROWSE.url}?make=1` };
+  const { reads } = iris;
+  await until(() => iris.reads > reads + 1);
+  assert.equal(await tab.run(() => document.querySelector("#sheet").open), true);
+  iris.shown = HOME;
+  await see(() => !document.querySelector("#sheet").open);
+});

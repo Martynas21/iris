@@ -209,6 +209,7 @@
     },
     search: () => (site ? { navigate: site.search(argument) } : { done: "no_card" }),
     select() {
+      if (argument.startsWith("option:")) return { done: fields.choose(argument) ? "done" : "no_card" };
       const current = screen();
       if (current.owns(argument)) return current.find(argument) ?? { done: "no_card" };
       const section = site?.sections.find((section) => section.id === argument);
@@ -239,6 +240,8 @@
       return { move_to: { ...pointer(), field: attempt(() => fields.at(at)) ?? null } };
     },
     tap() {
+      const choices = attempt(() => fields.choicesAt(pointer()));
+      if (choices) return { choose: choices };
       window.irisRefusal = new Promise((resolve) => {
         const options = { once: true, signal: AbortSignal.timeout(1000) };
         document.addEventListener("fullscreenerror", ({ target }) => resolve(target), options);

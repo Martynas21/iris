@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::audio::Audio;
-use crate::protocol::{Field, Status};
+use crate::protocol::{Field, Menu, Status};
 
 const SCRIPT: &str = concat!(
     "(request) => (",
@@ -126,6 +126,8 @@ pub enum Reaction {
     /// Replaces the focused field's text.
     Insert(String),
     PressEnter,
+    /// The tap was on a dropdown, whose options these are.
+    Choose(Vec<Menu>),
 }
 
 #[cfg(test)]

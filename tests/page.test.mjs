@@ -662,3 +662,40 @@ test("a focused frame can be typed into", async () => {
   await focus("button");
   assert.deepEqual(await act("type", { field: "frame", text: "a" }), { done: "no_field" });
 });
+
+const DROPDOWN = (options, attributes = "") => `
+  <label for="make">Make</label>
+  <select id="make" ${attributes} style="position:fixed;left:600px;top:340px;width:100px;height:40px">${options}</select>
+  <script>window.events = []; for (const type of ["input", "change"]) document.body.addEventListener(type, () => events.push(type + ":" + make.value));</script>`;
+const MAKES = "<option>Any</option><option>Audi</option><option selected>BMW</option><option disabled>Lada</option><option hidden>Saab</option>";
+const picked = () => tab.evaluate("[make.value, ...events]");
+
+test("a tap on a dropdown gives its options instead of a click", async () => {
+  await open(OTHER, DROPDOWN(MAKES));
+  const { choose } = await act("tap");
+  assert.deepEqual(choose.map(({ title }) => title), ["Make"]);
+  assert.deepEqual(choose[0].options.map(({ title, on }) => [title, on]), [["Any", false], ["Audi", false], ["BMW", true]]);
+  assert.deepEqual(await act("select", choose[0].options[1].id), { done: "done" });
+  assert.deepEqual(await picked(), ["Audi", "input:Audi", "change:Audi"]);
+});
+
+test("groups of options stay apart", async () => {
+  await open(OTHER, DROPDOWN(`<option>Any</option><optgroup label="German"><option>Audi</option></optgroup><optgroup label="Swedish"><option></option></optgroup><optgroup label="Old" disabled><option>Saab</option></optgroup>`));
+  const { choose } = await act("tap");
+  assert.deepEqual(choose.map(({ title, options }) => [title, ...options.map(({ title }) => title)]), [["Make", "Any"], ["Make · German", "Audi"], ["Make · Swedish", "–"]]);
+});
+
+test("an option that has changed since isn't chosen", async () => {
+  await open(OTHER, DROPDOWN(MAKES));
+  const { choose } = await act("tap");
+  await tab.evaluate(`make.innerHTML = "<option>Any</option><option>Volvo</option>"`);
+  assert.deepEqual(await act("select", choose[0].options[1].id), { done: "no_card" });
+  assert.deepEqual(await picked(), ["Any"]);
+});
+
+test("lists that are always open and disabled dropdowns are clicked as usual", async () => {
+  for (const attributes of ["multiple", `size="4"`, "disabled"]) {
+    await open(OTHER, DROPDOWN(MAKES, attributes));
+    assert.deepEqual(await act("tap"), { click: { x: 640, y: 360 } }, attributes);
+  }
+});

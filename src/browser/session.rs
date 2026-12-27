@@ -293,7 +293,7 @@ impl Session {
             // One that's missed now is found when the page is next read.
             let _ = self.follow_new_tab().await;
         }
-        if *action == PageAction::Tap {
+        if *action == PageAction::Tap && outcome.menus.is_empty() {
             let focused = self.run_action::<Option<Field>>(&PageAction::GetField);
             // The tap itself has worked, even if the page is leaving and can't answer.
             outcome.field = timeout(FIELD_TIMEOUT, focused)
@@ -339,8 +339,8 @@ impl Session {
                 self.send_mouse([json!({ "type": "mouseMoved", "x": x, "y": y })])
                     .await?;
                 return Ok(Outcome {
-                    status: Status::Done,
                     field,
+                    ..Status::Done.into()
                 });
             }
             Reaction::Click { x, y } => {
@@ -361,6 +361,12 @@ impl Session {
             }
             Reaction::Wheel { x, y, by } => {
                 self.glide.push(self.connect().await?, x, y, by);
+            }
+            Reaction::Choose(menus) => {
+                return Ok(Outcome {
+                    menus,
+                    ..Status::Done.into()
+                });
             }
             Reaction::Insert(text) => self.replace_text(&text).await?,
             Reaction::PressEnter => {

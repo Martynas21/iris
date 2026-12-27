@@ -216,7 +216,7 @@ find("#search form").addEventListener("submit", (event) => {
 });
 
 const sheet = find("#sheet");
-// What the sheet shows: the player's menus, or the seasons of a title.
+// What the sheet shows: the player's menus, the seasons of a title, or a dropdown on the page.
 let openMenus = "";
 let closing;
 let hasPicked = false;
@@ -238,7 +238,8 @@ sheet.addEventListener("click", ({ target }) => {
   const button = target.closest(".pills button");
   if (!button) return;
   hasPicked = true;
-  for (const other of button.parentElement.children) if (other.ariaPressed) other.ariaPressed = other === button;
+  const others = openMenus === "dropdown" ? sheet.querySelectorAll(".pills button") : button.parentElement.children;
+  for (const other of others) if (other.ariaPressed) other.ariaPressed = other === button;
   clearTimeout(closing);
   closing = setTimeout(() => sheet.close(), 450);
 });
@@ -282,6 +283,12 @@ function showSheet(menus, picture) {
   const focused = sheet.contains(document.activeElement) ? document.activeElement.dataset.card : undefined;
   find("div", sheet).replaceChildren(...groups);
   if (focused) [...sheet.querySelectorAll("[data-card]")].find((button) => button.dataset.card === focused)?.focus();
+}
+function showDropdown(menus) {
+  if (!touchpad) return;
+  openSheet("dropdown");
+  showSheet(menus);
+  find('[aria-pressed="true"]', sheet)?.scrollIntoView({ block: "center" });
 }
 find("#menus").addEventListener("click", () => {
   openSheet("player");
@@ -535,7 +542,8 @@ function showPage(latest, isCurrent) {
     padScroll = 0;
     forgetCards();
     shown.clear();
-    if (sheet.open) sheet.close();
+    // A page can change its address while something is chosen on it.
+    if (sheet.open && (home || openMenus !== "dropdown")) sheet.close();
     if (home && find("#search").open) find("#search").close();
     find("#next").ariaDisabled = null;
     returnTo = places.get(place) || null;
@@ -724,4 +732,4 @@ startLandscape(() => ({
 repeat(refresh, 1000);
 repeat(async () => { if (player?.seekable && !document.hidden) showPosition(); }, 250);
 repeat(follow, 50);
-repeat(movePointer, 30);
+repeat(() => movePointer(showDropdown), 30);

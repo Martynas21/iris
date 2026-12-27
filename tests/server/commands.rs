@@ -815,3 +815,19 @@ async fn the_pointer_and_a_tap_answer_with_a_field() {
     let tap = answer(json!({ "command": "tap" })).await;
     assert_eq!(tap, json!({ "status": "done" }));
 }
+
+#[tokio::test]
+async fn a_dropdown_is_answered_with_its_options_and_not_clicked() {
+    let (iris, browser) = iris_with_tv().await;
+    let option = json!({ "id": "option:1:1:0:Audi", "title": "Audi", "on": true });
+    let menus = json!([{ "title": "Make", "options": [option] }]);
+    browser.answer("tap", json!({ "choose": menus }));
+    // It was focused before, and has nothing to do with the tap.
+    browser.answer("get_field", field());
+    let headers = [(header::HOST, LOCALHOST)];
+    let tap = json!({ "command": "tap" });
+    let response = iris.post(MAC, "/api/command", &headers, tap).await;
+    let answer: Value = serde_json::from_str(&text(response).await).unwrap();
+    assert_eq!(answer, json!({ "status": "done", "menus": menus }));
+    assert!(browser.take("Input.dispatchMouseEvent").is_empty());
+}

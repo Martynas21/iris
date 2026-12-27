@@ -8,7 +8,7 @@ import { after, afterEach, before, beforeEach, test } from "node:test";
 import { launchChrome } from "./support/chrome.mjs";
 import { assetType, readAsset, renderTemplate } from "./support/template.mjs";
 
-const HOME = { home: true, url: "http://127.0.0.1:7777/tv", searchable: false, sections: [], rows: [], details: null, player: null };
+const HOME = { home: true, url: "http://127.0.0.1:7777/tv", fullscreen: false, searchable: false, sections: [], rows: [], details: null, player: null };
 const cards = (count, name = "Film") =>
   Array.from({ length: count }, (_, i) => ({ id: `${name}:${i}`, title: `${name} ${i}`, detail: "2024", image: "" }));
 const BROWSE = {
@@ -188,6 +188,41 @@ test("home shows at once, and stays while the TV gets there", async () => {
   await pause(1200);
   assert.equal(await isShown("#home"), true);
   assert.equal(await isShown("#player"), false);
+});
+
+test("the TV goes full screen from the home page and the player, and the button shows it", async () => {
+  const isOn = () => tab.run(() => document.querySelector("#full").ariaPressed === "true");
+  for (const page of [HOME, WATCH]) {
+    iris.commands = [];
+    await open(page);
+    let release;
+    iris.command = () => new Promise((resolve) => {
+      release = () => {
+        iris.shown = { ...page, fullscreen: true };
+        resolve(json({ status: "fullscreen" }));
+      };
+    });
+    assert.equal(await isOn(), false);
+    await press("#full");
+    // The TV still says otherwise while it's changing.
+    await until(() => release);
+    await pause(1500);
+    assert.equal(await isOn(), true);
+    release();
+    await pause(300);
+    assert.equal(await isOn(), true);
+    assert.deepEqual(await sent(), [{ command: "fullscreen" }]);
+    // Someone left it on the computer.
+    iris.shown = page;
+    await see(() => document.querySelector("#full").ariaPressed === "false");
+    iris.command = () => json({ status: "refused" });
+    await press("#full");
+    await see(hasText, "#status", "The TV's browser wouldn't go full screen");
+    await see(() => document.querySelector("#full").ariaPressed === "false");
+    await tab.close();
+    tab = undefined;
+    iris.command = () => json({ status: "done" });
+  }
 });
 
 test("a site can be browsed and searched", async () => {
@@ -416,6 +451,31 @@ test("a page that became shorter doesn't hold on to whoever scrolls it", async (
   await see(() => scrollY === 0);
   await pause(1500);
   assert.equal(await tab.run(() => scrollY), 0);
+});
+
+test("a drag that starts on a picture doesn't pick the picture up", async () => {
+  const image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'/>";
+  const pictured = BROWSE.rows.map((row) => ({ ...row, cards: row.cards.map((card) => ({ ...card, image })) }));
+  const drag = async (selector) => {
+    await see((selector) => document.querySelector(selector)?.naturalWidth, selector);
+    const { x, y } = await tab.run((selector) => {
+      window.pickedUp = 0;
+      addEventListener("dragstart", (event) => { window.pickedUp++; event.preventDefault(); });
+      const box = document.querySelector(selector).getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    }, selector);
+    const mouse = (type, by, buttons) =>
+      tab.command("Input.dispatchMouseEvent", { type, x: x + by, y: y + by, button: "left", buttons, clickCount: 1 });
+    await mouse("mousePressed", 0, 1);
+    for (const by of [5, 15, 30]) await mouse("mouseMoved", by, 1);
+    await mouse("mouseReleased", 30, 0);
+    assert.equal(await tab.run(() => window.pickedUp), 0, selector);
+  };
+  await open({ ...BROWSE, rows: pictured });
+  await drag("#rows img");
+  await tab.close();
+  await open({ ...DETAILS, details: { ...DETAILS.details, image } });
+  await drag("#details img");
 });
 
 test("the TV follows the phone's scrolling", async () => {

@@ -508,3 +508,43 @@ test("the pointer starts in the middle and stays on the screen", async () => {
   assert.deepEqual(await act("point", { x: 5, y: 5 }), { move_to: { x: 1279, y: 719 } });
   assert.deepEqual(await act("wheel", 0.5), { wheel: { x: 1279, y: 719, by: 360 } });
 });
+
+test("the page fills the screen, and fills it again only if it wasn't left here", async () => {
+  await open(OTHER, "<p>Text</p>");
+  // The browser allows it only on behalf of the user, as Iris asks for it.
+  const change = async (argument, userGesture = true) => {
+    const expression = `(${PAGE})(${JSON.stringify({ action: "fullscreen", argument })})`;
+    const { result } = await tab.command("Runtime.evaluate", { expression, userGesture, awaitPromise: true, returnByValue: true });
+    return result.value;
+  };
+  assert.deepEqual(await change("toggle", false), { done: "refused" });
+  assert.equal((await read()).fullscreen, false);
+  assert.deepEqual(await change("toggle"), { done: "fullscreen" });
+  assert.equal((await read()).fullscreen, true);
+  assert.deepEqual(await change("restore"), { done: "fullscreen" });
+  assert.deepEqual(await change("toggle"), { done: "windowed" });
+  assert.deepEqual(await change("restore"), { done: "windowed" });
+  await open(NETFLIX, "<p>Text</p>");
+  assert.deepEqual(await change("restore"), { done: "fullscreen" });
+  await change("toggle");
+});
+
+test("a tap on a site's own fullscreen button is retried with the same element, with the pointer in it", async () => {
+  // Without a user, the browser refuses the button's request like it does for an app in the background.
+  await open(OTHER, `<div id="player" style="width:600px;height:300px">Video</div>`);
+  const retry = async () => {
+    const expression = `(${PAGE})({ action: "fullscreen", argument: "retry" })`;
+    const { result } = await tab.command("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true });
+    return result.value;
+  };
+  await act("tap");
+  assert.deepEqual(await retry(), { done: "done" });
+  await open(OTHER, `<div id="player" style="width:600px;height:300px">Video</div>`);
+  await act("tap");
+  await tab.evaluate("document.querySelector('#player').requestFullscreen().catch(() => {})");
+  assert.deepEqual(await retry(), { done: "fullscreen" });
+  assert.equal(await tab.evaluate("document.fullscreenElement.id"), "player");
+  await act("point", { x: 0, y: 0 });
+  assert.equal(await tab.evaluate("document.querySelector('#iris-pointer').parentElement.id"), "player");
+  await tab.evaluate("document.exitFullscreen()");
+});

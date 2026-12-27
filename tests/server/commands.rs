@@ -396,6 +396,7 @@ async fn phones_can_read_the_page_and_tell_whether_it_is_home() {
     for (url, is_home) in [(HOME_URL, true), ("https://example.com/", false)] {
         let page = json!({
             "url": url,
+            "fullscreen": false,
             "searchable": false,
             "sections": [],
             "rows": [],
@@ -410,6 +411,88 @@ async fn phones_can_read_the_page_and_tell_whether_it_is_home() {
         let read: Value = serde_json::from_str(&text(response).await).unwrap();
         assert_eq!(read, expected);
     }
+}
+
+/// What the page was asked to do about filling the screen, and when the browser was brought forward.
+fn fullscreen_steps(browser: &FakeBrowser) -> Vec<String> {
+    let calls = browser.take_calls().into_iter();
+    calls
+        .filter_map(|(method, params)| {
+            if method == "Target.activateTarget" {
+                return Some("to front".to_owned());
+            }
+            let script = params["expression"].as_str()?;
+            let (_, change) = script.rsplit_once(r#""action":"fullscreen","argument":""#)?;
+            Some(change.split('"').next().unwrap().to_owned())
+        })
+        .collect()
+}
+
+fn page(fullscreen: bool) -> Value {
+    json!({
+        "url": "https://example.com/",
+        "fullscreen": fullscreen,
+        "searchable": false,
+        "sections": [],
+        "rows": [],
+        "details": null,
+        "player": null,
+    })
+}
+
+#[tokio::test]
+async fn the_browser_comes_to_the_front_only_if_it_refuses_to_fill_the_screen() {
+    let (iris, browser) = iris_with_tv().await;
+    let toggle = json!({ "command": "fullscreen" });
+    browser.take_calls();
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    assert_eq!(iris.command(toggle.clone()).await, Ok(json!("fullscreen")));
+    assert_eq!(fullscreen_steps(&browser), ["toggle"]);
+
+    browser.answer("fullscreen", json!({ "done": "refused" }));
+    assert_eq!(iris.command(toggle).await, Ok(json!("refused")));
+    let steps = fullscreen_steps(&browser);
+    assert_eq!(steps[..3], ["toggle", "to front", "toggle"]);
+    let is_front = |step: &&String| *step == "to front";
+    assert_eq!(steps.iter().filter(is_front).count(), 1, "{steps:?}");
+}
+
+#[tokio::test]
+async fn a_tap_that_the_browser_refused_to_fill_the_screen_for_is_retried() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("tap", json!({ "click": { "x": 3, "y": 4 } }));
+    browser.answer("fullscreen", json!({ "done": "done" }));
+    browser.take_calls();
+    let tap = json!({ "command": "tap" });
+    assert_eq!(iris.command(tap).await, Ok(json!("done")));
+    assert_eq!(fullscreen_steps(&browser), ["retry"]);
+}
+
+#[tokio::test]
+async fn new_pages_fill_the_screen_until_it_is_left() {
+    let (iris, browser) = iris_with_tv().await;
+    let look = || iris.get(MAC, LOCALHOST, "/api/page");
+    browser.answer("read", page(false));
+    look().await;
+    assert!(
+        fullscreen_steps(&browser)
+            .iter()
+            .all(|step| step != "restore")
+    );
+
+    // It doesn't matter whether Iris or the site itself filled the screen.
+    browser.answer("read", page(true));
+    look().await;
+    browser.answer("read", page(false));
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    let read: Value = serde_json::from_str(&text(look().await).await).unwrap();
+    assert_eq!(read["fullscreen"], true);
+    assert_eq!(fullscreen_steps(&browser), ["restore"]);
+
+    browser.answer("fullscreen", json!({ "done": "windowed" }));
+    look().await;
+    look().await;
+    assert_eq!(fullscreen_steps(&browser), ["restore"]);
 }
 
 #[tokio::test]

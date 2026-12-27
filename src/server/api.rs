@@ -110,6 +110,7 @@ async fn carry_out(state: &AppState, command: TvCommand) -> Result<Status> {
             session.home().await?;
             return Ok(Status::PairingShown);
         }
+        TvCommand::Fullscreen => return Ok(session.toggle_fullscreen().await?),
         TvCommand::PlayPause => PageAction::Toggle,
         TvCommand::Select { card } => PageAction::Select(card),
         TvCommand::ScrollTo {

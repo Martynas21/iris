@@ -8,16 +8,19 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::{sync::Mutex, time::timeout};
+use tokio::{
+    sync::Mutex,
+    time::{sleep, timeout},
+};
 
 use super::{
     audio::{Audio, VolumeChange},
     devtools::{
-        Connection, CreatedTarget, DevTools, Evaluated, Navigated, NavigationHistory, TargetId,
-        Targets,
+        Connection, CreatedTarget, DevTools, Evaluated, Navigated, NavigationHistory, Processes,
+        TargetId, Targets,
     },
     glide::Glide,
-    script::{PageAction, Reaction},
+    script::{FullscreenChange, PageAction, Reaction},
 };
 use crate::{
     config::Config,
@@ -27,6 +30,9 @@ use crate::{
 
 /// How long the home page's scripts get. Its closing animation takes 900 ms.
 const HOME_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How long a tap waits for the page to fill the screen, if that's what it was for.
+const TAP_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]
 struct Tab {
@@ -46,6 +52,8 @@ pub struct Session {
     navigations: AtomicU64,
     /// The volume last set from a phone, to carry over to other pages.
     audio: Mutex<Option<Audio>>,
+    /// Whether pages should fill the screen. Loading another page ends that, so it's done again.
+    fullscreen: Mutex<bool>,
 }
 
 impl Session {
@@ -100,6 +108,7 @@ impl Session {
             glide: Glide::default(),
             navigations: AtomicU64::new(0),
             audio: Mutex::new(None),
+            fullscreen: Mutex::new(false),
         })
     }
 
@@ -159,7 +168,64 @@ impl Session {
         let remembered = *self.audio.lock().await;
         let mut page: Page = self.run_action(&PageAction::Read(remembered)).await?;
         page.home = page.url == self.home_url;
+        // If it's changing right now, there's nothing to correct.
+        if let Ok(mut wanted) = self.fullscreen.try_lock() {
+            if page.fullscreen {
+                *wanted = true;
+            } else if *wanted {
+                // A page that's still loading can fail to answer, and gets another chance later.
+                if let Ok(status) = self.change_fullscreen(FullscreenChange::Restore).await {
+                    *wanted = status == Status::Fullscreen;
+                    page.fullscreen = *wanted;
+                }
+            }
+        }
         Ok(page)
+    }
+
+    pub async fn toggle_fullscreen(&self) -> Result<Status> {
+        let mut wanted = self.fullscreen.lock().await;
+        let status = self.change_fullscreen(FullscreenChange::Toggle).await?;
+        *wanted = status == Status::Fullscreen;
+        Ok(status)
+    }
+
+    /// On macOS, only the app in front may fill the screen. Iris starts the browser behind the
+    /// others, so it's brought to the front, but only if it turns out to be needed.
+    async fn change_fullscreen(&self, change: FullscreenChange) -> Result<Status> {
+        const ATTEMPTS: usize = 12;
+        const PAUSE: Duration = Duration::from_millis(120);
+        for attempt in 0..ATTEMPTS {
+            let reaction = self.run_action(&PageAction::Fullscreen(change)).await?;
+            let Reaction::Done(status) = reaction else {
+                bail!("unexpected answer from the page");
+            };
+            if status != Status::Refused {
+                return Ok(status);
+            }
+            if attempt == 0
+                && let Err(error) = self.bring_to_front().await
+            {
+                eprintln!("{error:#}");
+            }
+            sleep(PAUSE).await;
+        }
+        Ok(Status::Refused)
+    }
+
+    async fn bring_to_front(&self) -> Result<()> {
+        let id = self.tab.lock().await.id.clone();
+        let browser = self.devtools.browser().await?;
+        let params = json!({ "targetId": id });
+        browser.run("Target.activateTarget", params).await?;
+        // That chooses the tab, but Opera ignores it as a way to become the active app.
+        let processes: Processes = browser.call("SystemInfo.getProcessInfo", json!({})).await?;
+        let main = processes
+            .process_info
+            .iter()
+            .find(|it| it.kind == "browser");
+        let main = main.context("could not find the TV browser's process")?;
+        platform::bring_to_front(main.id).await
     }
 
     /// Has the page do something, and does what the page leaves to Iris.
@@ -196,6 +262,11 @@ impl Session {
                     button("mouseReleased"),
                 ])
                 .await?;
+                if *action == PageAction::Tap {
+                    // The tap itself has worked, even if it led to a page that can't answer yet.
+                    let retry = self.change_fullscreen(FullscreenChange::Retry);
+                    let _ = timeout(TAP_TIMEOUT, retry).await;
+                }
             }
             Reaction::Wheel { x, y, by } => {
                 self.glide.push(self.connect().await?, x, y, by);

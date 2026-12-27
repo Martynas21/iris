@@ -225,6 +225,20 @@ pub struct CreatedTarget {
     pub target_id: TargetId,
 }
 
+/// The result of `SystemInfo.getProcessInfo`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Processes {
+    pub process_info: Vec<ProcessInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProcessInfo {
+    pub id: u32,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
 /// The result of `Page.navigate`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

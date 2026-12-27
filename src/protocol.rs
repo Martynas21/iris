@@ -22,6 +22,8 @@ pub enum TvCommand {
     Mute,
     Back,
     ShowPairing,
+    /// Shows only the page on the TV, without the browser around it, or stops doing so.
+    Fullscreen,
     Select {
         card: String,
     },
@@ -63,6 +65,8 @@ pub struct Page {
     #[serde(default)]
     pub home: bool,
     pub url: String,
+    /// Whether the page fills the TV, without the browser around it.
+    pub fullscreen: bool,
     pub searchable: bool,
     pub sections: Vec<Action>,
     pub rows: Vec<Row>,
@@ -149,6 +153,10 @@ pub enum Status {
     Muted,
     Done,
     PairingShown,
+    Fullscreen,
+    Windowed,
+    /// The browser didn't let the page fill the screen.
+    Refused,
 }
 
 /// The words for the command line.
@@ -164,6 +172,9 @@ impl fmt::Display for Status {
             Self::Muted => f.write_str("Muted"),
             Self::Done => f.write_str("Done"),
             Self::PairingShown => f.write_str("The pairing code is on the TV."),
+            Self::Fullscreen => f.write_str("Full screen"),
+            Self::Windowed => f.write_str("Not full screen"),
+            Self::Refused => f.write_str("The browser refused to go full screen"),
         }
     }
 }

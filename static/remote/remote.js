@@ -8,7 +8,7 @@ import { movePointer } from "./touchpad.js";
 import { body, choice, clamp, draggable, find, learn, make, root, say, setText, show, showHints, shown, time } from "./view.js";
 
 // What's on the TV. A command changes the player at once, and the TV's answer corrects it.
-const HOME = { home: true, url: "", searchable: false, sections: [], rows: [], details: null, player: null };
+const HOME = { home: true, url: "", fullscreen: false, searchable: false, sections: [], rows: [], details: null, player: null };
 let page = null;
 let player = null;
 // This page starts out showing the home page, before the TV has said anything.
@@ -16,7 +16,11 @@ let place = "home";
 let touchpad = false;
 
 // Commands
-const problems = { no_video: "Nothing is playing on the TV", no_card: "That's no longer on the TV" };
+const problems = {
+  no_video: "Nothing is playing on the TV",
+  no_card: "That's no longer on the TV",
+  refused: "The TV's browser wouldn't go full screen",
+};
 // The TV's answers count only if nothing was sent while they were on their way.
 let pending = 0;
 let changes = 0;
@@ -89,6 +93,7 @@ const expected = {
 };
 function press(command) {
   navigator.vibrate?.(8);
+  if (command.command === "fullscreen") showFullscreen(full.ariaPressed !== "true");
   // Skips that follow each other quickly add up here, because the TV may not have moved yet.
   const isFollowing = command.command === "skip" && player?.seekable && performance.now() - jumpedAt < 2500;
   if (isFollowing) command = { command: "seek", seconds: clamp(positionNow() + command.seconds, 0, player.duration) };
@@ -179,7 +184,7 @@ let homeUntil = 0;
 function goHome() {
   homeUntil = Infinity;
   stopWaiting();
-  showPage(HOME, true);
+  showPage({ ...HOME, fullscreen: full.ariaPressed === "true" }, true);
 }
 
 // Dialogs
@@ -449,6 +454,10 @@ function showPlayer() {
   showPosition();
 }
 
+// While the TV is changing, its answers can still be the old ones.
+const full = find("#full");
+const showFullscreen = (isOn) => { full.ariaPressed = isOn; };
+
 let seasons = [];
 let wantsSeasons = false;
 function showDetails({ title, image, synopsis, actions, menus }) {
@@ -539,6 +548,7 @@ function showPage(latest, isCurrent) {
     body.classList.remove("scrubbing");
   }
   page = latest;
+  if (isCurrent) showFullscreen(latest.fullscreen);
   if (openMenus === "player" && !player) sheet.close();
 
   const isEmpty = !home && !rows.length && !player && !details;

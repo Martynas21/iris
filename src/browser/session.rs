@@ -394,6 +394,11 @@ impl Session {
             }
             self.devtools.tab(&tab.id).await?
         };
+        // Lets the page's script send the sound to the TV. It lasts as long as the connection.
+        let params = json!({ "permission": { "name": "speaker-selection" }, "setting": "granted" });
+        if let Err(error) = connection.run("Browser.setPermission", params).await {
+            eprintln!("could not choose where the sound plays: {error:#}");
+        }
         tab.connection = Some(connection.clone());
         Ok(connection)
     }

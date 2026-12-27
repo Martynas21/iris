@@ -5,6 +5,8 @@ your phone into its remote control: open apps, browse and search them, control t
 the pointer with a touchpad. The button in the corner of the remote hides the browser around the page. YouTube and Netflix are understood best. On other sites the remote
 lists whatever can be clicked on the screen.
 
+Videos play their sound on the TV when it's connected over HDMI, whatever the Mac's own sound output is.
+
 Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.
 
 ## Use

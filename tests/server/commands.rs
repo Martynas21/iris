@@ -59,10 +59,13 @@ async fn opening_a_tile_closes_the_home_page_first() {
     assert_eq!(iris.command(open).await, Ok(json!("opened")));
     let calls = browser.take_calls();
     let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
-    assert_eq!(methods, ["Runtime.evaluate", "Page.navigate"]);
-    let script = calls[0].1["expression"].as_str().unwrap();
+    assert_eq!(
+        methods,
+        ["Browser.setPermission", "Runtime.evaluate", "Page.navigate"]
+    );
+    let script = calls[1].1["expression"].as_str().unwrap();
     assert!(script.contains("closeIris()") && script.contains(HOME_URL));
-    assert_eq!(calls[1].1["url"], TILE_URL);
+    assert_eq!(calls[2].1["url"], TILE_URL);
 }
 
 #[tokio::test]
@@ -220,6 +223,19 @@ async fn setting_or_restoring_the_volume_counts_as_the_users_own() {
     iris.command(volume_up).await.unwrap();
     iris.get(MAC, LOCALHOST, "/api/page").await;
     assert_eq!(gestures(&browser), [false, true, true]);
+}
+
+#[tokio::test]
+async fn pages_may_choose_where_sound_plays_but_need_not_be_able_to() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.fail("Browser.setPermission", "not supported");
+    let skip = json!({ "command": "skip", "seconds": 10 });
+    browser.answer("skip", json!({ "done": "done" }));
+    assert!(iris.command(skip).await.is_ok());
+    assert_eq!(
+        browser.take("Browser.setPermission"),
+        [json!({ "permission": { "name": "speaker-selection" }, "setting": "granted" })]
+    );
 }
 
 #[tokio::test]

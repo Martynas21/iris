@@ -67,6 +67,13 @@
     return cards.length ? { details: null, rows: [{ title: "On the TV", strip: false, cards }] } : {};
   };
 
+  // Remembers that this page has filled the screen, until it's left.
+  const noteFullscreen = () => {
+    if (window.irisFullscreen) return;
+    window.irisFullscreen = true;
+    addEventListener("pagehide", () => { window.irisFullscreen = false; }, { once: true });
+  };
+
   const pointer = () => {
     window.irisPointer ??= { x: innerWidth / 2, y: innerHeight / 2 };
     let dot = document.querySelector("#iris-pointer");
@@ -75,8 +82,11 @@
       dot.id = "iris-pointer";
       dot.style.cssText =
         "position:fixed;z-index:2147483647;width:24px;height:24px;margin:-12px;border:3px solid #101217;border-radius:50%;background:#f3f1ec;pointer-events:none;transition:opacity .3s";
-      document.documentElement.append(dot);
     }
+    // Only what's inside the element that fills the screen can be seen. A video shows nothing inside it.
+    const filling = document.fullscreenElement;
+    const parent = filling && !(filling instanceof HTMLVideoElement) ? filling : document.documentElement;
+    if (dot.parentElement !== parent) parent.append(dot);
     dot.style.left = `${window.irisPointer.x}px`;
     dot.style.top = `${window.irisPointer.y}px`;
     dot.style.opacity = 1;
@@ -148,6 +158,8 @@
   const actions = {
     read() {
       const watching = isWatching();
+      const fullscreen = Boolean(document.fullscreenElement);
+      if (fullscreen) noteFullscreen();
       attempt(() => site?.arrange?.(largestVideo()));
       const player = watching ? openPlayer() : null;
       if (argument && player && !hadAudio(player)) {
@@ -157,6 +169,7 @@
       const page = attempt(() => site?.read()) ?? {};
       return {
         url: location.href,
+        fullscreen,
         searchable: Boolean(site),
         sections: site?.sections.map(({ id, title }) => ({ id, title })) ?? [],
         rows: [],
@@ -224,7 +237,35 @@
       at.y = clamp(at.y + argument.y * innerWidth, innerHeight - 1);
       return { move_to: pointer() };
     },
-    tap: () => ({ click: pointer() }),
+    tap() {
+      window.irisRefusal = new Promise((resolve) => {
+        const options = { once: true, signal: AbortSignal.timeout(1000) };
+        document.addEventListener("fullscreenerror", ({ target }) => resolve(target), options);
+      });
+      return { click: pointer() };
+    },
+    async fullscreen() {
+      let element = document.documentElement;
+      if (argument === "retry") {
+        // The browser refuses within a few milliseconds.
+        element = await Promise.race([window.irisRefusal, new Promise((resolve) => setTimeout(resolve, 100))]);
+        if (!element) return { done: "done" };
+        if (!(element instanceof Element)) element = document.documentElement;
+      }
+      if (document.fullscreenElement) {
+        if (argument !== "toggle") return { done: "fullscreen" };
+        await document.exitFullscreen();
+        return { done: "windowed" };
+      }
+      if (argument === "restore" && window.irisFullscreen) return { done: "windowed" };
+      try {
+        await element.requestFullscreen();
+      } catch {
+        return { done: "refused" };
+      }
+      noteFullscreen();
+      return { done: "fullscreen" };
+    },
     wheel() {
       window.irisGlide = undefined;
       return { wheel: { ...pointer(), by: argument * innerHeight } };

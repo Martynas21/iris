@@ -2,7 +2,7 @@
 
 A TV interface for a second display. Iris opens a browser with a home page for the TV, and turns
 your phone into its remote control: open apps, browse and search them, control the video, or move
-the pointer with a touchpad. YouTube and Netflix are understood best. On other sites the remote
+the pointer with a touchpad. The button in the corner of the remote hides the browser around the page. YouTube and Netflix are understood best. On other sites the remote
 lists whatever can be clicked on the screen.
 
 Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.

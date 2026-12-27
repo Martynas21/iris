@@ -40,6 +40,8 @@ button, input {
 button { font-weight: 600; user-select: none; -webkit-user-select: none; }
 :focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 0.5rem; }
 [tabindex="-1"] { outline: 0; }
+/* Otherwise a browser picks up the picture under a finger instead of scrolling. */
+img { pointer-events: none; -webkit-user-drag: none; -webkit-touch-callout: none; }
 svg { display: block; overflow: visible; fill: none; stroke: currentColor; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; }
 svg * { vector-effect: non-scaling-stroke; }
 svg .solid { fill: currentColor; }
@@ -47,6 +49,14 @@ svg text { fill: currentColor; stroke: none; font-size: 6.75px; font-weight: 700
 main { position: relative; }
 #scene { position: absolute; inset: 0 0 auto; width: 100%; pointer-events: none; }
 body:is(.pad, .detail) #scene { display: none; }
+
+/* In the corner of the sky, at the height of the title. */
+#full { position: absolute; z-index: 2; top: calc(0.75rem + env(safe-area-inset-top)); right: max(0.5rem, env(safe-area-inset-right)); width: 3rem; height: 3rem; display: grid; place-items: center; border-radius: 50%; opacity: 0.85; transition: opacity 0.2s, scale 0.35s var(--settle); }
+#full svg { width: 1.5rem; }
+#full:active { scale: 0.88; transition-duration: 0s; }
+#full[aria-pressed="false"] .leave, #full[aria-pressed="true"] .enter { display: none; }
+body:is(.pad, .detail, .lost) #full { display: none; }
+.scrubbing #full { opacity: 0; }
 
 /* The TV's home page: every app is a hill. */
 #home { min-height: 100svh; padding-top: 9.5rem; display: flex; flex-direction: column; justify-content: end; padding-bottom: env(safe-area-inset-bottom); }
@@ -85,7 +95,7 @@ body:has(#search[open]) #where nav { visibility: hidden; }
 /* Watching. The stage fills the screen down to a peek at what's next. */
 #player { min-height: calc(100svh - var(--bar) - 2.25rem); display: flex; flex-direction: column; padding-top: calc(1.25rem + env(safe-area-inset-top)); }
 #what { position: relative; min-height: 5.5rem; padding: 0 var(--edge); }
-#what h1 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+#what h1 { padding-right: 2.25rem; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 #subtitle { display: block; max-width: 100%; min-height: 3rem; margin-top: -0.375rem; overflow: hidden; color: rgb(255 255 255 / 0.88); font-weight: 500; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 #subtitle[data-card]::after { content: ""; display: inline-block; width: 0.4em; height: 0.4em; margin-left: 0.45em; border: solid; border-width: 1.5px 1.5px 0 0; rotate: 45deg; translate: 0 -0.1em; }
 #subtitle[data-card]:active { color: #fff; }
@@ -344,6 +354,7 @@ body.lost #scene { display: block; }
   body, #bar, dialog { max-width: none; }
   #player { display: grid; grid-template: auto 1fr auto / 1fr 1fr; padding-top: 0.75rem; }
   :is(#what, #sky, #times) { grid-column: 1; }
+  .playing #full { top: 0.25rem; right: calc(50% + 0.25rem); }
   #controls { grid-area: 1 / 2 / 4 / 3; align-content: center; }
   #home { padding-top: 5rem; }
   #home button { font-size: 1.75rem; height: 4.5rem; }

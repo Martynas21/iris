@@ -1,6 +1,7 @@
 {
   "home": false,
   "url": "https://films.example/watch",
+  "fullscreen": false,
   "searchable": true,
   "sections": [{ "id": "section:series", "title": "Series" }],
   "rows": [

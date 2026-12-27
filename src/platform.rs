@@ -146,6 +146,28 @@ pub async fn launch_in_background(
     Ok(())
 }
 
+/// Makes an app the active one, in front of the others.
+pub async fn bring_to_front(process: u32) -> Result<()> {
+    // Any app may ask for this through AppKit, without the permission that `System Events` needs.
+    const ACTIVATE_IGNORING_OTHER_APPS: u8 = 2;
+    let script = format!(
+        "ObjC.import('AppKit'); $.NSRunningApplication\
+         .runningApplicationWithProcessIdentifier({process})\
+         .activateWithOptions({ACTIVATE_IGNORING_OTHER_APPS})"
+    );
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", &script])
+        .output()
+        .await
+        .context("could not run osascript")?;
+    ensure!(
+        output.status.success(),
+        "could not bring the TV browser to the front: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
 /// Waits until the user or the system asks Iris to stop.
 pub async fn shutdown_signal() -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;

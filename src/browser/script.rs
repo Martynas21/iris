@@ -50,6 +50,17 @@ pub enum PageAction {
     Tap,
     /// Turns the wheel under the pointer, by a fraction of the screen's height.
     Wheel(f64),
+    Fullscreen(FullscreenChange),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullscreenChange {
+    Toggle,
+    /// Fills the screen again on a new page, but not if it was left on this one.
+    Restore,
+    /// Does what the page wanted to do when it was tapped, if the browser refused that.
+    Retry,
 }
 
 impl PageAction {
@@ -63,6 +74,7 @@ impl PageAction {
                 | Self::Seek(_)
                 | Self::Skip(_)
                 | Self::Select(_)
+                | Self::Fullscreen(_)
         )
     }
 }

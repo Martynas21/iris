@@ -223,6 +223,8 @@ impl Browser {
                 targets.push(json!({ "targetId": "worker", "type": "service_worker" }));
                 json!({ "targetInfos": targets })
             }
+            // Without a process, Iris can't bring a real app to the front during the tests.
+            "SystemInfo.getProcessInfo" => json!({ "processInfo": [] }),
             "Runtime.evaluate" => Value::Null,
             _ => json!({}),
         }

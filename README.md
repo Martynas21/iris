@@ -9,6 +9,10 @@ type into it with the phone's keyboard, or a dropdown to choose from it on the p
 touchpad lists whatever can be clicked on the screen. Search uses Google there, and also opens
 addresses. Passwords have to be typed on the computer, because the phone's connection isn't encrypted.
 
+Apps stay open in tabs of their own, so switching between them is instant and each is as you left it.
+Leaving an app pauses its video. The first five in `iris.toml` load behind the home page when Iris
+starts, and the others when they're first opened.
+
 Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.
 
 ## Use
@@ -37,13 +41,14 @@ The settings are in `iris.toml` in the current folder. `--config` picks another 
 ## How it works
 
 ```text
-phone ──HTTP──▶ server ──▶ browser::Session ──DevTools──▶ TV tab
+phone ──HTTP──▶ server ──▶ browser::Session ──DevTools──▶ TV tabs
                   │                                          │
                   └── access: this computer or a paired phone└── scripts/page.js: reads and controls the page
 ```
 
 - `src/server` serves the pages in `templates` and `static`, and decides who may do what.
-- `src/browser` drives the TV's tab through the Chrome DevTools Protocol. `scripts` holds what runs
+- `src/browser` drives the TV's tabs through the Chrome DevTools Protocol, one for the home page and
+  at least one for each app. `quiet.js` keeps those that aren't on the TV silent. `scripts` holds what runs
   inside the page: `page.js` carries out an action, `youtube.js`, `netflix.js` and `google.js` know
   their sites, `screen.js` lists what can be clicked anywhere else, and `fields.js` finds what can be
   typed into or chosen from.

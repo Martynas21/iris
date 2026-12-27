@@ -57,6 +57,8 @@ pub enum PageAction {
 #[serde(rename_all = "snake_case")]
 pub enum FullscreenChange {
     Toggle,
+    /// Fills the screen for a video that starts, even if it was left on this page before.
+    Fill,
     /// Fills the screen again on a new page, but not if it was left on this one.
     Restore,
     /// Does what the page wanted to do when it was tapped, if the browser refused that.

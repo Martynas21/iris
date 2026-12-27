@@ -524,6 +524,10 @@ test("the page fills the screen, and fills it again only if it wasn't left here"
   assert.deepEqual(await change("restore"), { done: "fullscreen" });
   assert.deepEqual(await change("toggle"), { done: "windowed" });
   assert.deepEqual(await change("restore"), { done: "windowed" });
+  // A video that starts fills it anyway, and one that already does carries on.
+  assert.deepEqual(await change("fill"), { done: "fullscreen" });
+  assert.deepEqual(await change("fill"), { done: "fullscreen" });
+  await change("toggle");
   await open(NETFLIX, "<p>Text</p>");
   assert.deepEqual(await change("restore"), { done: "fullscreen" });
   await change("toggle");

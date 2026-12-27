@@ -520,9 +520,14 @@ test("the TV follows the phone's scrolling", async () => {
 test("the TV gets to both ends of the page with the phone", async () => {
   await open(BROWSE);
   await see(() => document.querySelectorAll(".cards button").length === 48);
-  const key = (key, code) => tab.command("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code });
+  await tab.run(() => { addEventListener("scrollend", () => { window.hasStopped = true; }, { once: true }); });
+  const key = async (key, code) => {
+    for (const type of ["keyDown", "keyUp"]) await tab.command("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code });
+  };
   await key("End", 35);
   await until(() => iris.commands.at(-1)?.card === "New film:0" && iris.commands.at(-1).progress === 1);
+  // Chrome ignores a key that's pressed just as the scrolling from the last one ends.
+  await see(() => window.hasStopped);
   await key("Home", 36);
   await until(() => iris.commands.at(-1).card === "Film:0" && iris.commands.at(-1).progress === 0);
 });

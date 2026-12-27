@@ -8,9 +8,11 @@ import { movePointer } from "./touchpad.js";
 import { body, choice, clamp, draggable, find, learn, make, root, say, setText, show, showHints, shown, time } from "./view.js";
 
 // What's on the TV. A command changes the player at once, and the TV's answer corrects it.
+const HOME = { home: true, url: "", searchable: false, sections: [], rows: [], details: null, player: null };
 let page = null;
 let player = null;
-let place = "";
+// This page starts out showing the home page, before the TV has said anything.
+let place = "home";
 let touchpad = false;
 
 // Commands
@@ -111,7 +113,7 @@ function waitFor(button) {
     if (iris.className === "closing") say(`${iris.app} is taking a while. Check the TV.`);
     stopWaiting();
   }, PATIENCE);
-  waiting = { timer, from: place, content: page && contentOf(page) };
+  waiting = { timer, from: place, content: contentOf(page ?? HOME) };
   button?.classList.add("chosen");
   if (button?.closest(".cards")) find("#rows").classList.add("going");
 }
@@ -177,7 +179,7 @@ let homeUntil = 0;
 function goHome() {
   homeUntil = Infinity;
   stopWaiting();
-  showPage({ home: true, url: "", searchable: false, sections: [], rows: [], details: null, player: null }, true);
+  showPage(HOME, true);
 }
 
 // Dialogs

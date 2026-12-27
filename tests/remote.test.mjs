@@ -103,14 +103,16 @@ afterEach(async () => {
 });
 
 // Opens the remote in a tab like a phone's, while the TV shows a page.
-async function open(page) {
+async function open(page, prepare) {
   iris.shown = page;
+  prepare?.();
   tab = await chrome.openTab();
   await tab.resize({ width: 390, height: 844, mobile: true });
   await tab.command("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
   await tab.command("Page.navigate", { url: address });
-  await until(() => iris.reads);
-  await see(() => document.querySelector("#bar").hidden === document.body.classList.contains("home") && document.readyState === "complete");
+  if (!prepare) await until(() => iris.reads);
+  // The home page looks the same before the TV has answered.
+  if (!page.home) await see(() => document.querySelector("#bar").checkVisibility());
 }
 
 async function see(fn, ...args) {
@@ -146,6 +148,25 @@ test("an app opens through the iris, which waits until there's something to show
   // The TV still shows its home page, and then an app that hasn't listed anything.
   await pause(1500);
   iris.shown = { ...BROWSE, rows: [] };
+  await pause(1500);
+  assert.equal(await tab.run(() => document.querySelector("#iris").className), "closing");
+  iris.shown = BROWSE;
+  await see(() => document.querySelector("#iris").hidden);
+  assert.equal(await isShown("#rows"), true);
+});
+
+test("an app can be opened before the TV has said anything", async () => {
+  let release;
+  await open(HOME, () => {
+    iris.page = () => {
+      iris.page = () => json(iris.shown);
+      return new Promise((resolve) => { release = () => resolve(json(HOME)); });
+    };
+  });
+  await until(() => release);
+  await press("#home button");
+  await sent();
+  release();
   await pause(1500);
   assert.equal(await tab.run(() => document.querySelector("#iris").className), "closing");
   iris.shown = BROWSE;

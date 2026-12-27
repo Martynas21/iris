@@ -9,6 +9,8 @@ type into it with the phone's keyboard, or a dropdown to choose from it on the p
 touchpad lists whatever can be clicked on the screen. Search uses Google there, and also opens
 addresses. Passwords have to be typed on the computer, because the phone's connection isn't encrypted.
 
+Videos play their sound on the TV when it's connected over HDMI, whatever the Mac's own sound output is.
+
 Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.
 
 ## Use

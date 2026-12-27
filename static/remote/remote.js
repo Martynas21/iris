@@ -5,10 +5,11 @@ import { forgetCards, showRows } from "./cards.js";
 import { flash, layOut, pathWidth, startLandscape } from "./landscape.js";
 import { closeIris, iris, openIris } from "./opening.js";
 import { movePointer } from "./touchpad.js";
+import { closeTyping, showField } from "./typing.js";
 import { body, choice, clamp, draggable, find, learn, make, root, say, setText, show, showHints, shown, time } from "./view.js";
 
 // What's on the TV. A command changes the player at once, and the TV's answer corrects it.
-const HOME = { home: true, url: "", fullscreen: false, searchable: false, sections: [], rows: [], details: null, player: null };
+const HOME = { home: true, url: "", fullscreen: false, searchable: false, sections: [], rows: [], field: null, details: null, player: null };
 let page = null;
 let player = null;
 // This page starts out showing the home page, before the TV has said anything.
@@ -564,6 +565,7 @@ function showPage(latest, isCurrent) {
   find("#where").hidden = home || touchpad || Boolean(details || player);
   find("#sections").hidden = !links.length;
   find("#touchpad").hidden = !touchpad;
+  if (!touchpad) closeTyping();
   find("#pad").ariaPressed = touchpad;
   setText(find("#pad span"), touchpad ? "Close pad" : "Touchpad");
   find("#find").disabled = !searchable;
@@ -625,6 +627,7 @@ function fail(reason) {
   }
   outside = hour;
   body.classList.add("lost");
+  closeTyping();
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   stopWaiting();
   layOut();
@@ -635,6 +638,7 @@ async function refresh() {
   const before = changes;
   const wasQuiet = !pending;
   const read = ++reads;
+  const readAt = performance.now();
   let response;
   let latest;
   try {
@@ -655,6 +659,7 @@ async function refresh() {
   oldestRead = read;
   if (latest.home) homeUntil = 0;
   else if (Date.now() < homeUntil) return;
+  showField(latest.field, readAt);
   showPage(latest, wasQuiet && !pending && before === changes);
 }
 
@@ -700,7 +705,7 @@ async function repeat(task, delay) {
 }
 for (const name of ["touchmove", "wheel", "keydown"]) {
   addEventListener(name, ({ target }) => {
-    if (!target.closest?.("#sky, #volume, #touchpad, dialog")) scrolledByHand = true;
+    if (!target.closest?.("#sky, #volume, #touchpad, #typing, dialog")) scrolledByHand = true;
   }, { passive: true });
 }
 // Without this, Safari doesn't show presses.

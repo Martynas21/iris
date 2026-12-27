@@ -8,7 +8,7 @@ import { after, afterEach, before, beforeEach, test } from "node:test";
 import { launchChrome } from "./support/chrome.mjs";
 import { assetType, readAsset, renderTemplate } from "./support/template.mjs";
 
-const HOME = { home: true, url: "http://127.0.0.1:7777/tv", fullscreen: false, searchable: false, sections: [], rows: [], details: null, player: null };
+const HOME = { home: true, url: "http://127.0.0.1:7777/tv", fullscreen: false, searchable: false, sections: [], rows: [], field: null, details: null, player: null };
 const cards = (count, name = "Film") =>
   Array.from({ length: count }, (_, i) => ({ id: `${name}:${i}`, title: `${name} ${i}`, detail: "2024", image: "" }));
 const BROWSE = {
@@ -624,4 +624,158 @@ test("a phone that's no longer paired loads the page again, to pair", async () =
   };
   await until(() => iris.loads > loads);
   assert.equal(iris.loads, loads + 1);
+});
+
+const PRICE = { id: "1:1", label: "Max price", text: "12000", kind: "decimal" };
+const TYPING = { ...BROWSE, field: PRICE };
+const isTyping = () => tab.run(() => document.activeElement === document.querySelector("#typing input"));
+const typedText = () => tab.run(() => document.querySelector("#typing input").value);
+const write = (text) => tab.command("Input.insertText", { text });
+const only = (name) => iris.commands.filter(({ command }) => command === name);
+
+// Moves the pointer over the field, and taps it.
+async function tapField(tapped = async () => json({ status: "done", field: PRICE })) {
+  iris.command = ({ command }) => {
+    if (command === "point") return json({ status: "done", field: PRICE });
+    if (command !== "tap") return json({ status: "done" });
+    iris.shown = TYPING;
+    return tapped();
+  };
+  await openTouchpad();
+  await touch("touchStart", [100, 200]);
+  await touch("touchMove", [160, 200]);
+  await touch("touchEnd");
+  await until(() => only("point").length);
+  await pause(100);
+  await touch("touchStart", [160, 200]);
+  await touch("touchEnd");
+}
+
+test("tapping a field opens the keyboard within the touch, and keeps what's typed at once", async () => {
+  let answer;
+  await tapField(() => new Promise((resolve) => { answer = resolve; }));
+  assert.equal(await isTyping(), true);
+  assert.equal(await typedText(), "12000");
+  assert.equal(await text("#typing label"), "Max price");
+  await write("15");
+  await write("000");
+  await pause(200);
+  assert.deepEqual(only("type"), []);
+  answer(json({ status: "done", field: PRICE }));
+  await until(() => only("type").length);
+  assert.deepEqual(only("type"), [{ command: "type", field: "1:1", text: "15000" }]);
+  // The browser's own answer to the touch mustn't take the keyboard away.
+  await pause(400);
+  assert.equal(await isTyping(), true);
+});
+
+test("typing sends the whole text, and only the latest", async () => {
+  await tapField();
+  const { command } = iris;
+  let answer;
+  iris.command = (sent) => (sent.command === "type" ? new Promise((resolve) => { answer = () => resolve(json({ status: "done" })); }) : command(sent));
+  await pause(200);
+  await write("1");
+  await until(() => answer);
+  for (const letter of "500") await write(letter);
+  await pause(200);
+  assert.equal(only("type").length, 1);
+  answer();
+  await until(() => only("type").length === 2);
+  assert.equal(only("type")[1].text, "1500");
+});
+
+test("Go sends the text before Enter, and closes the panel", async () => {
+  await tapField();
+  await pause(200);
+  await write("9000");
+  await tab.command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+  await until(() => only("enter").length);
+  const last = iris.commands.filter(({ command }) => /type|enter/.test(command)).slice(-2);
+  assert.deepEqual(last, [{ command: "type", field: "1:1", text: "9000" }, { command: "enter", field: "1:1" }]);
+  assert.equal(await isShown("#typing"), false);
+});
+
+test("a tap that turns out not to be on a field closes the panel", async () => {
+  let answer;
+  await tapField(() => new Promise((resolve) => { answer = resolve; }));
+  await until(() => answer);
+  await write("lost");
+  iris.shown = BROWSE;
+  answer(json({ status: "done" }));
+  await see(() => !document.querySelector("#typing").checkVisibility());
+  await pause(200);
+  assert.deepEqual(only("type"), []);
+});
+
+test("a field that the page chose itself is offered", async () => {
+  await openTouchpad();
+  assert.equal(await isShown("#type-here"), false);
+  iris.shown = { ...BROWSE, field: { id: "frame", label: "", text: "", kind: "frame" } };
+  await see(hasText, "#type-here", "Type on the TV");
+  iris.shown = TYPING;
+  await see(hasText, "#type-here", "Type in Max price");
+  assert.equal(await isTyping(), false);
+  await press("#type-here");
+  assert.equal(await isTyping(), true);
+  assert.equal(await tab.run(() => document.querySelector("#typing input").inputMode), "decimal");
+  assert.equal(await isShown("#type-here"), false);
+  await write("7000");
+  await until(() => only("type").length);
+  await press("#typing [type=button]");
+  assert.equal(await isShown("#typing"), false);
+  await press("#pad");
+  assert.equal(await isShown("#type-here"), false);
+});
+
+test("a password is left to the computer", async () => {
+  await openTouchpad();
+  iris.shown = { ...BROWSE, field: { id: "1:2", label: "Password", text: "", kind: "password" } };
+  await see(hasText, "#type-here", "Type this password on the computer");
+  await press("#type-here");
+  assert.equal(await isShown("#typing"), false);
+});
+
+test("the panel survives a new address and a redrawn field", async () => {
+  await tapField();
+  await pause(200);
+  iris.shown = { ...TYPING, url: `${BROWSE.url}?price=1`, field: { ...PRICE, id: "1:9", text: "1" } };
+  const { reads } = iris;
+  await until(() => iris.reads > reads + 1);
+  assert.equal(await isTyping(), true);
+  assert.equal(await typedText(), "12000");
+  await write("8000");
+  await until(() => only("type").length);
+  assert.deepEqual(only("type"), [{ command: "type", field: "1:9", text: "8000" }]);
+});
+
+test("text that came too late for a redrawn field is sent to the new one", async () => {
+  await tapField();
+  await pause(200);
+  const { command } = iris;
+  iris.command = (sent) => (sent.command === "type" && sent.field === "1:1" ? json({ status: "no_field" }) : command(sent));
+  iris.shown = { ...TYPING, field: { ...PRICE, id: "1:9" } };
+  await write("8000");
+  await until(() => only("type").some(({ field, text }) => field === "1:9" && text === "8000"));
+  assert.equal(await isTyping(), true);
+});
+
+test("the panel closes when its field is gone", async () => {
+  await tapField();
+  await pause(200);
+  iris.shown = BROWSE;
+  await see(() => !document.querySelector("#typing").checkVisibility());
+  assert.equal(await isShown("#type-here"), false);
+});
+
+test("Go waits for the TV to answer the tap", async () => {
+  let answer;
+  await tapField(() => new Promise((resolve) => { answer = resolve; }));
+  await write("9000");
+  await tab.command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+  await pause(200);
+  await until(() => answer);
+  answer(json({ status: "done", field: PRICE }));
+  await until(() => only("enter").length);
+  assert.deepEqual(only("type"), [{ command: "type", field: "1:1", text: "9000" }]);
 });

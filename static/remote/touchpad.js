@@ -1,6 +1,7 @@
 // The touchpad: one finger moves the pointer and taps, two scroll.
 
 import { send } from "./api.js";
+import { finishTyping, noteOver, settleTyping, startTyping } from "./typing.js";
 import { find, learn, make } from "./view.js";
 
 const pad = find("#touchpad");
@@ -46,6 +47,7 @@ const lift = (event) => {
   if (event.type !== "pointerup") return;
   learn(dragged ? (fingers > 1 ? "scroll" : "drag") : "tap");
   if (dragged || fingers !== 1) return;
+  startTyping();
   const ring = make("i");
   ring.addEventListener("animationend", () => ring.remove());
   pad.append(ring);
@@ -55,12 +57,26 @@ const lift = (event) => {
 };
 pad.addEventListener("pointerup", lift);
 pad.addEventListener("pointercancel", lift);
+// Or a touch would take the keyboard away.
+pad.addEventListener("mousedown", (event) => event.preventDefault());
+
+// The field that the pointer is over, or that a tap led to.
+async function fieldAfter(command) {
+  const response = await send(command);
+  return response?.ok ? (await response.json()).field : undefined;
+}
 export async function movePointer() {
   const tap = taps.shift();
   const { x, y } = tap ?? moves;
   if (!tap) moves.x = moves.y = 0;
-  if (x || y) await send({ command: "point", x, y });
-  if (tap) await send({ command: "tap" });
+  if (x || y) {
+    const over = await fieldAfter({ command: "point", x, y }).catch(() => undefined);
+    noteOver(over);
+  }
+  if (tap) {
+    await finishTyping();
+    settleTyping(await fieldAfter({ command: "tap" }).catch(() => undefined));
+  }
   if (moves.scroll) {
     const by = moves.scroll;
     moves.scroll = 0;

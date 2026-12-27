@@ -56,6 +56,14 @@ const fibres = generate(11, 420, (next, i) => ({
 }));
 const stars = generate(8, 90, (next) => ({ x: next(), y: next(), size: 0.4 + next() * 0.8, light: 0.2 + next() * 0.7 }));
 const ripples = generate(21, 90, (next) => ({ x: next(), y: next(), size: next(), wave: next() * TAU }));
+const clouds = generate(41, 6, (next, i) => ({
+  // Spread out, so that there's always one in sight.
+  x: (i + next() * 0.7) / 6,
+  y: 0.12 + next() * 0.5,
+  size: 0.7 + next() * 0.7,
+  speed: 0.7 + next() * 0.6,
+  puffs: Array.from({ length: 5 }, () => ({ x: next() - 0.5, y: next() - 0.5, size: 0.5 + next() * 0.5 })),
+}));
 const ridges = Array.from({ length: 12 }, (_, i) =>
   generate(52 + i, 5, (next, n) => ({
     frequency: (n + 1) * (0.55 + next() * 0.6),
@@ -109,16 +117,99 @@ function drawSky({ c, width, palette, horizon }) {
   c.fillRect(0, 0, width, horizon + 60);
 }
 
-function drawStars({ c, width, palette, horizon }) {
+function drawStars({ c, width, palette, horizon, elapsed }) {
   if (!palette.stars) return;
   c.fillStyle = "#fff";
-  for (const { x, y, size, light } of stars) {
-    c.globalAlpha = light * palette.stars * 0.8;
+  for (const [i, { x, y, size, light }] of stars.entries()) {
+    const twinkle = 0.7 + 0.3 * Math.sin(elapsed / (700 + (i % 7) * 190) + i * 2.4);
+    c.globalAlpha = light * palette.stars * 0.8 * twinkle;
     c.beginPath();
     c.arc(x * width, y * horizon, size, 0, TAU);
     c.fill();
   }
   c.globalAlpha = 1;
+}
+
+// An ellipse that fades out towards its edge.
+function drawSoft(c, x, y, radiusX, radiusY, color, opacity) {
+  c.save();
+  c.translate(x, y);
+  c.scale(radiusX, radiusY);
+  const gradient = c.createRadialGradient(0, 0, 0, 0, 0, 1);
+  gradient.addColorStop(0, css(color, opacity));
+  gradient.addColorStop(0.5, css(color, opacity * 0.45));
+  gradient.addColorStop(1, css(color, 0));
+  c.fillStyle = gradient;
+  c.fillRect(-1, -1, 2, 2);
+  c.restore();
+}
+
+// Clouds drift across, and are never brighter than the sky may be, because there's text on them.
+function drawClouds({ c, width, palette, horizon, elapsed }) {
+  // The sky's own colour, only paler. A dimmed white would look like smoke.
+  const sky = channels(palette.sky[1]);
+  const color = dim(mix(dim(sky, SKY_LUMINANCE[1]), mix(palette.cloud, sky, 0.6), 0.36), SKY_LUMINANCE[2], 0.45);
+  const across = Math.max(width, 320);
+  const high = Math.min(horizon, across) * 0.075;
+  for (const { x, y, size, speed, puffs } of clouds) {
+    // Wide enough for the largest cloud to be out of sight when it starts again.
+    const centre = (((x + (elapsed * speed) / 150_000) % 1) * 1.9 - 0.45) * width;
+    for (const puff of puffs) {
+      const [wide, tall] = [size * puff.size * across * 0.24, size * puff.size * high];
+      drawSoft(c, centre + puff.x * size * across * 0.32, y * horizon + puff.y * high * 0.9, wide, tall, color, 0.6 - 0.25 * palette.stars);
+    }
+  }
+}
+
+// One every now and then, at night.
+function drawShootingStar({ c, width, horizon, elapsed }) {
+  const [every, wait, duration] = [11_000, 3500, 800];
+  const progress = ((elapsed % every) - wait) / duration;
+  if (progress < 0 || progress > 1) return;
+  const count = Math.floor(elapsed / every);
+  const x = width * (0.5 + ((count * 0.37) % 0.45) - progress * 0.3);
+  const y = horizon * (0.12 + ((count * 0.23) % 0.3) + progress * 0.2);
+  const [tailX, tailY] = [x + width * 0.13, y - horizon * 0.087];
+  const gradient = c.createLinearGradient(x, y, tailX, tailY);
+  gradient.addColorStop(0, css([255, 255, 255], Math.sin(progress * Math.PI) * 0.9));
+  gradient.addColorStop(1, css([255, 255, 255], 0));
+  c.strokeStyle = gradient;
+  c.lineCap = "round";
+  c.lineWidth = 1.5;
+  c.beginPath();
+  c.moveTo(x, y);
+  c.lineTo(tailX, tailY);
+  c.stroke();
+}
+
+// A small flock by day. It crosses in half a minute, and is out of sight for as long.
+function drawBirds({ c, width, palette, horizon, path, elapsed }) {
+  const across = ((elapsed + 12_000) % 60_000) / 30_000;
+  const opacity = 1 - palette.stars * 2;
+  if (across > 1 || opacity <= 0) return;
+  // On a phone on its side, the controls are next to the path.
+  const end = path ? path.right + path.left : width;
+  c.save();
+  c.beginPath();
+  c.rect(0, 0, end, horizon);
+  c.clip();
+  c.globalAlpha = opacity * 0.8;
+  c.strokeStyle = css(dim(palette.near, GROUND_LUMINANCE));
+  c.lineCap = c.lineJoin = "round";
+  c.lineWidth = 1.5;
+  for (let i = 0; i < 7; i++) {
+    const row = Math.ceil(i / 2);
+    const side = i % 2 ? 1 : -1;
+    const x = -20 + across * (end + 90) - row * 11 - (i % 3) * 2;
+    const y = horizon * (0.62 - across * 0.22) + side * row * 5 + 2.5 * Math.sin(elapsed / 1300 + i);
+    const flap = Math.sin(elapsed / 150 + i * 0.9) * 2.8;
+    c.beginPath();
+    c.moveTo(x - 5, y - flap);
+    c.quadraticCurveTo(x - 2, y - flap * 0.7 - 1, x, y);
+    c.quadraticCurveTo(x + 2, y - flap * 0.7 - 1, x + 5, y - flap);
+    c.stroke();
+  }
+  c.restore();
 }
 
 function drawPath({ c, path, progress, glow }) {
@@ -213,6 +304,16 @@ function drawLayers(view) {
       c.fillStyle = mist;
     } else c.fillStyle = css(color);
     c.fill(hill);
+
+    // More of it drifts along the slopes. The next hill covers its lower half.
+    if (next && !isSea && next.rise >= 14 && i < 3) {
+      const fog = dim(mix(color, far, 0.7), luminance(color) + 0.045, 0);
+      for (let n = 0; n < 2; n++) {
+        const along = (elapsed * (i % 2 ? 1 : -1)) / (70_000 + i * 16_000);
+        const position = (((n / 2 + i * 0.23 + along) % 1) + 1) % 1;
+        drawSoft(c, (position * 2 - 0.5) * width, next.y - next.rise * 0.4, width * 0.42, 22, fog, 0.75);
+      }
+    }
 
     // The light falls on the land under it, less on every nearer hill.
     const lit = light.strength * (0.35 + 0.65 * light.open) * 0.62 ** i;
@@ -310,6 +411,8 @@ export function drawScene(canvas, { theme, hour, elapsed, crests, path, spot, ar
   const horizon = crests[0].y;
   const view = { c, width, height, theme, elapsed, crests, path, progress, horizon, palette, farLuminance, depth, glow: channels(palette.glow) };
   let light;
+  // It breathes slowly, like the TV's.
+  radius *= 1 + 0.03 * Math.sin(elapsed / 1900);
   if (path || spot) light = { ...(path ? pointOnPath(path, progress) : spot), radius, open, strength, reach };
   else {
     const real = lightAt(hour);
@@ -326,6 +429,9 @@ export function drawScene(canvas, { theme, hour, elapsed, crests, path, spot, ar
   c.globalCompositeOperation = "source-over";
   drawSky(view);
   drawStars(view);
+  drawClouds(view);
+  if (palette.stars > 0.5) drawShootingStar(view);
+  else drawBirds(view);
   if (path) drawPath(view);
   drawGlow(view, light);
   if (!isBehind) drawIris(view, light);

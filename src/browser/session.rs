@@ -39,6 +39,12 @@ const FILL_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a tap waits to hear which field it led to. A page that's still loading can't say.
 const FIELD_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How many apps are loaded before anyone asks for them. Each takes memory.
+const APPS_AT_START: usize = 5;
+
+/// How long the next app waits for the one before it.
+const APP_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long a page gets to fall silent. One that's stuck mustn't hold up whatever comes next.
 const QUIET_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -231,6 +237,7 @@ impl Session {
         let remembered = *self.audio.lock().await;
         let mut page: Page = self.run_action(&PageAction::Read(remembered)).await?;
         page.home = page.url == self.home_url;
+        page.ready = self.ready_apps().await;
         // If it's changing right now, there's nothing to correct.
         if let Ok(mut fullscreen) = self.fullscreen.try_lock() {
             let change = if page.fullscreen {
@@ -488,6 +495,43 @@ impl Session {
             app.is_loaded = true;
         }
         Ok(())
+    }
+
+    /// Loads the first apps behind the home page, one after another, so that they're there once
+    /// someone wants them. One that fails is loaded when it's opened.
+    pub async fn load_apps(&self, tiles: &[Tile]) {
+        const LOADED: &str = "document.readyState === 'complete' || \
+             new Promise((resolve) => addEventListener('load', () => resolve(true), { once: true }))";
+        for tile in tiles.iter().take(APPS_AT_START) {
+            // Someone was faster.
+            if self.tabs.lock().await.apps.contains_key(&tile.name) {
+                continue;
+            }
+            let navigation = self.navigations.load(Ordering::Relaxed);
+            if let Err(error) = self.load_app(tile).await {
+                // Opening the app in the meantime stops this, and says itself if it fails.
+                if self.is_latest(navigation) {
+                    eprintln!("could not load {} yet: {error:#}", tile.name);
+                }
+                continue;
+            }
+            let connection = {
+                let mut tabs = self.tabs.lock().await;
+                let tab = tabs.apps.get_mut(&tile.name);
+                let tab = tab.and_then(|app| app.tabs.first_mut());
+                tab.and_then(|tab| tab.connection.clone())
+            };
+            if let Some(tab) = connection {
+                let loaded = evaluate::<Value>(&tab, LOADED, false);
+                let _ = timeout(APP_LOAD_TIMEOUT, loaded).await;
+            }
+        }
+    }
+
+    async fn ready_apps(&self) -> Vec<String> {
+        let tabs = self.tabs.lock().await;
+        let ready = tabs.apps.iter().filter(|(_, app)| app.is_loaded);
+        ready.map(|(name, _)| name.clone()).collect()
     }
 
     /// Whether the app has been loaded and still answers.

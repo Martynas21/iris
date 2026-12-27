@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use axum::http::{StatusCode, header};
-use iris::browser::{DevTools, Session};
+use iris::{
+    browser::{DevTools, Session},
+    config::Tile,
+};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
@@ -413,6 +416,7 @@ async fn phones_can_read_the_page_and_tell_whether_it_is_home() {
         let mut expected = page;
         expected["home"] = is_home.into();
         expected["field"] = Value::Null;
+        expected["ready"] = json!([]);
         let read: Value = serde_json::from_str(&text(response).await).unwrap();
         assert_eq!(read, expected);
     }
@@ -1065,4 +1069,89 @@ async fn an_app_whose_tab_was_closed_leads_to_the_home_page() {
     assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
     open(&iris, "<b>Films</b>").await.unwrap();
     assert_eq!(tab_on_tv(&iris, &browser).await, "tab-3");
+}
+
+/// The apps that a phone is told can be shown at once.
+async fn ready(iris: &Iris) -> Value {
+    let response = iris.get(MAC, LOCALHOST, "/api/page").await;
+    let mut page: Value = serde_json::from_str(&text(response).await).unwrap();
+    page["ready"].take()
+}
+
+async fn load_apps(iris: &Iris) {
+    let session = iris.state.session.get().unwrap();
+    session.load_apps(&iris.state.config.tiles).await;
+}
+
+#[tokio::test]
+async fn apps_load_behind_the_home_page() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("read", page(false));
+    load_apps(&iris).await;
+    for tab in ["tab-2", "tab-3"] {
+        let calls = browser.calls_to(tab);
+        let position = |wanted: &str| calls.iter().position(|name| name == wanted);
+        assert!(position("quiet").unwrap() < position("Page.navigate").unwrap());
+        assert!(position("unquiet").is_none());
+        // The next one waits until this one is there.
+        assert!(position("loaded").is_some());
+    }
+    let calls = browser.take_calls();
+    let activating = |(method, _): &Call| method == "Target.activateTarget";
+    assert!(!calls.iter().any(activating));
+    let urls = calls.iter().filter(|(method, _)| method == "Page.navigate");
+    let urls: Vec<_> = urls.map(|(_, params)| &params["url"]).collect();
+    assert_eq!(urls, [TILE_URL, "https://music.example/"]);
+    assert_eq!(ready(&iris).await, json!(["<b>Films</b>", "Music"]));
+
+    assert_eq!(open(&iris, "Music").await, Ok(json!("opened")));
+    assert!(loaded(&browser).is_empty());
+}
+
+#[tokio::test]
+async fn only_the_first_five_apps_load_at_the_start() {
+    let (iris, browser) = iris_with_tv().await;
+    let tiles: Vec<_> = (1..=7)
+        .map(|number| Tile {
+            name: format!("App {number}"),
+            url: format!("https://app-{number}.example/").parse().unwrap(),
+        })
+        .collect();
+    iris.state.session.get().unwrap().load_apps(&tiles).await;
+    let expected = (1..=5).map(|number| json!(format!("https://app-{number}.example/")));
+    assert_eq!(loaded(&browser), expected.collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn an_app_that_cannot_load_at_the_start_loads_when_opened() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("read", page(false));
+    let offline = json!({ "errorText": "net::ERR_INTERNET_DISCONNECTED" });
+    browser.answer("Page.navigate", offline);
+    load_apps(&iris).await;
+    assert_eq!(loaded(&browser).len(), 2);
+    assert_eq!(ready(&iris).await, json!([]));
+
+    browser.answer("Page.navigate", json!({}));
+    assert_eq!(open(&iris, "Music").await, Ok(json!("opened")));
+    assert_eq!(browser.last_used_tab(), "tab-3");
+    assert_eq!(ready(&iris).await, json!(["Music"]));
+}
+
+#[tokio::test]
+async fn opening_an_app_that_is_still_loading_shows_it_once() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("read", page(false));
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    let aborted = json!({ "errorText": "net::ERR_ABORTED" });
+    browser.answer_late("Page.navigate", aborted, Duration::from_millis(400));
+    let ((), opened) = tokio::join!(load_apps(&iris), async {
+        sleep(Duration::from_millis(100)).await;
+        browser.answer("Page.navigate", json!({}));
+        open(&iris, "<b>Films</b>").await
+    });
+    assert_eq!(opened, Ok(json!("opened")));
+    assert_eq!(activated(&browser), ["tab-2"]);
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-2");
+    assert_eq!(ready(&iris).await, json!(["<b>Films</b>", "Music"]));
 }

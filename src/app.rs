@@ -60,6 +60,9 @@ async fn open_tv(state: &AppState, devtools: DevTools, browser: &str) -> Result<
         state.config.server_port
     );
     println!("Press Ctrl-C to stop Iris and close the TV session.");
+    if let Some(session) = state.session.get() {
+        session.load_apps(&state.config.tiles).await;
+    }
     pending().await
 }
 

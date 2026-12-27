@@ -77,6 +77,9 @@ pub struct Page {
     /// Whether this is Iris's own home page. The page itself doesn't know.
     #[serde(default)]
     pub home: bool,
+    /// The names of the apps that can be shown at once. The page doesn't know these either.
+    #[serde(default)]
+    pub ready: Vec<String>,
     pub url: String,
     /// Whether the page fills the TV, without the browser around it.
     pub fullscreen: bool,

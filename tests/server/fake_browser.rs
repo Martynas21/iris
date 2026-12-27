@@ -325,6 +325,9 @@ fn action_in(expression: &str) -> String {
     if expression == "true" {
         return "ping".to_owned();
     }
+    if expression.contains("readyState") {
+        return "loaded".to_owned();
+    }
     if expression.contains("irisQuiet") {
         let is_quiet = expression.ends_with("(true)");
         return if is_quiet { "quiet" } else { "unquiet" }.to_owned();

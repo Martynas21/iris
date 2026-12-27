@@ -39,7 +39,8 @@ async function open(url, body) {
 
 // Iris rejects a whole page if anything in it is missing or has another type, so each one has to look
 // like the example, which a test in src/protocol.rs keeps up to date.
-const { home, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
+// Except for what only Iris itself knows.
+const { home, ready, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
 
 function checkShape(value, example = EXAMPLE, path = "page") {
   if (value === null && ["page.details", "page.field", "page.player"].includes(path)) return;

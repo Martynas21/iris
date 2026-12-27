@@ -132,6 +132,21 @@ impl Connection {
             .with_context(|| format!("unexpected result of {method}"))
     }
 
+    /// Calls a method without waiting for it. Later calls are carried out after it.
+    pub fn send(&self, method: &str, params: Value) -> Result<()> {
+        let (reply, _) = oneshot::channel();
+        let method = method.to_owned();
+        let call = Call {
+            method,
+            params,
+            reply,
+        };
+        self.calls
+            .send(call)
+            .ok()
+            .context("the browser closed the connection")
+    }
+
     /// Calls a method whose result doesn't matter.
     pub async fn run(&self, method: &str, params: Value) -> Result<()> {
         self.call::<IgnoredAny>(method, params).await?;

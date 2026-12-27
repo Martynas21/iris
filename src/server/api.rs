@@ -74,8 +74,9 @@ pub async fn pair(
 }
 
 pub async fn page(_: Controller, State(state): State<Arc<AppState>>) -> Result<Json<Page>> {
-    let page = session(&state)?.read_page().await?;
-    Ok(Json(page))
+    // This can change the TV as well, so like a command it finishes even if the phone disconnects.
+    let page = task::spawn(async move { Ok::<_, Error>(session(&state)?.read_page().await?) });
+    Ok(Json(page.await??))
 }
 
 pub async fn command(

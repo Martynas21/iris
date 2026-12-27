@@ -1147,7 +1147,8 @@ async fn an_app_that_cannot_load_at_the_start_loads_when_opened() {
 
     browser.answer("Page.navigate", json!({}));
     assert_eq!(open(&iris, "Music").await, Ok(json!("opened")));
-    assert_eq!(browser.last_used_tab(), "tab-3");
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-3");
     assert_eq!(ready(&iris).await, json!(["Music"]));
 }
 
@@ -1247,4 +1248,105 @@ async fn a_window_that_cannot_fill_the_screen_does_not_stop_the_page() {
     browser.answer("fullscreen", json!({ "done": "fullscreen" }));
     let toggled = iris.command(json!({ "command": "fullscreen" })).await;
     assert_eq!(toggled, Ok(json!("fullscreen")));
+}
+
+#[tokio::test]
+async fn a_busy_page_is_still_told_to_be_silent_and_to_play_again() {
+    let (iris, browser) = iris_with_app().await;
+    browser.take_calls();
+    // Its answers come once it's free again, which is too late to wait for.
+    for method in ["Page.enable", "Page.disable"] {
+        browser.answer_late_from("tab-2", method, json!({}), Duration::from_mins(1));
+    }
+    go(&iris, "home").await;
+    assert!(browser.calls_to("tab-2").contains(&"quiet".to_owned()));
+    open(&iris, "<b>Films</b>").await.unwrap();
+    assert!(browser.calls_to("tab-2").contains(&"unquiet".to_owned()));
+}
+
+/// The order in which pages were frozen, unfrozen and brought forward.
+async fn freezing_steps(browser: &FakeBrowser) -> Vec<String> {
+    // Iris doesn't wait for a page to freeze.
+    sleep(Duration::from_millis(50)).await;
+    let calls = browser.take_calls().into_iter();
+    calls
+        .filter_map(|(method, params)| match method.as_str() {
+            "Page.setWebLifecycleState" => Some(params["state"].as_str().unwrap().to_owned()),
+            "Target.activateTarget" => Some("to front".to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_app_is_frozen_while_it_is_hidden() {
+    let (iris, browser) = iris_with_app().await;
+    freezing_steps(&browser).await;
+    go(&iris, "home").await;
+    sleep(Duration::from_millis(50)).await;
+    let last = browser.calls_to("tab-2").pop();
+    assert_eq!(last.unwrap(), "Page.setWebLifecycleState");
+    // Freezing hides a page, so it waits until another one is shown.
+    let steps = freezing_steps(&browser).await;
+    assert_eq!(steps, ["active", "to front", "frozen"]);
+
+    // The home page's clock and pairing code have to stay up to date.
+    browser.answer("home_check", json!(true));
+    open(&iris, "<b>Films</b>").await.unwrap();
+    assert_eq!(freezing_steps(&browser).await, ["active", "to front"]);
+
+    // Its tab may have led elsewhere, though.
+    go(&iris, "home").await;
+    browser.answer("home_check", json!(false));
+    freezing_steps(&browser).await;
+    open(&iris, "<b>Films</b>").await.unwrap();
+    assert_eq!(
+        freezing_steps(&browser).await,
+        ["active", "to front", "frozen"]
+    );
+}
+
+#[tokio::test]
+async fn an_app_that_shows_the_browsers_error_page_is_loaded_again() {
+    let (iris, browser) = iris_with_app().await;
+    browser.answer("ping", json!(false));
+    browser.take_calls();
+    // Even if it's the one on the TV.
+    assert_eq!(open(&iris, "<b>Films</b>").await, Ok(json!("opened")));
+    assert_eq!(loaded(&browser), [TILE_URL]);
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-3");
+}
+
+#[tokio::test]
+async fn the_home_page_only_closes_if_it_is_on_the_tv() {
+    let (iris, browser) = iris_with_app().await;
+    browser.take_calls();
+    open(&iris, "Music").await.unwrap();
+    assert!(!browser.calls_to("tab-1").contains(&"closeIris".to_owned()));
+}
+
+#[tokio::test]
+async fn the_home_page_is_not_black_when_an_apps_tab_goes_away() {
+    let (iris, browser) = iris_with_app().await;
+    browser.take_calls();
+    browser.close_tab("tab-2").await;
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+    assert!(browser.calls_to("tab-1").contains(&"reopenIris".to_owned()));
+}
+
+#[tokio::test]
+async fn a_window_left_full_by_an_interrupted_change_is_restored() {
+    let (iris, browser) = iris_with_app().await;
+    browser.answer("read", page(false));
+    // The video's page doesn't answer in time, which stops the change halfway.
+    browser.answer("toggle", json!({ "done": "playing" }));
+    browser.answer_late(
+        "fullscreen",
+        json!({ "done": "fullscreen" }),
+        Duration::from_mins(1),
+    );
+    go(&iris, "play_pause").await;
+    assert_eq!(window_steps(&browser), ["window fullscreen", "page fill"]);
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(window_steps(&browser), ["window normal"]);
 }

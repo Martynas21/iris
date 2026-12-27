@@ -48,6 +48,8 @@ const APP_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a page gets to fall silent. One that's stuck mustn't hold up whatever comes next.
 const QUIET_TIMEOUT: Duration = Duration::from_millis(500);
 
+const REOPEN_HOME: &str = "(reopenIris(), true)";
+
 const QUIET_SCRIPT: &str = include_str!("scripts/quiet.js");
 
 /// The TV's browser: the home page and the apps, one of which is shown.
@@ -151,8 +153,10 @@ impl Session {
         self.close_new_home_tabs().await?;
         if !self.is_ready(&tile.name).await {
             self.forget_loaded(&tile.name).await?;
-            // The app opens even if the animation fails.
-            let _ = self.run_on_home("closeIris()").await;
+            if self.tabs.lock().await.shown.is_none() {
+                // The app opens even if the animation fails.
+                let _ = self.run_on_home("closeIris()").await;
+            }
             if !self.is_latest(navigation) {
                 return Ok(Status::Done);
             }
@@ -249,6 +253,8 @@ impl Session {
                 }
                 page.fullscreen = fullscreen.wanted;
             }
+            // One that was interrupted can have left it full.
+            self.restore_window(&mut fullscreen).await;
             fullscreen.note(&page);
         }
         Ok(page)
@@ -288,22 +294,31 @@ impl Session {
     ) -> Result<Status> {
         let is_leaving = change == FullscreenChange::Toggle && fullscreen.wanted;
         if !is_leaving && !fullscreen.window {
-            match self.fill_window(true).await {
-                Ok(()) => fullscreen.window = true,
-                Err(error) => eprintln!("could not fill the screen with the window: {error:#}"),
+            // Noted first, because this can be interrupted. The next look at the page then sees that
+            // the window has to be restored.
+            fullscreen.window = true;
+            if let Err(error) = self.fill_window(true).await {
+                fullscreen.window = false;
+                eprintln!("could not fill the screen with the window: {error:#}");
             }
         }
         let result = self.change_page_fullscreen(change).await;
         if let Ok(status) = &result {
             fullscreen.wanted = *status == Status::Fullscreen;
         }
-        if fullscreen.window && !fullscreen.wanted {
-            match self.fill_window(false).await {
-                Ok(()) => fullscreen.window = false,
-                Err(error) => eprintln!("could not restore the window: {error:#}"),
-            }
-        }
+        self.restore_window(fullscreen).await;
         result
+    }
+
+    /// Ends the window's full screen once pages shouldn't fill the screen any more.
+    async fn restore_window(&self, fullscreen: &mut Fullscreen) {
+        if !fullscreen.window || fullscreen.wanted {
+            return;
+        }
+        match self.fill_window(false).await {
+            Ok(()) => fullscreen.window = false,
+            Err(error) => eprintln!("could not restore the window: {error:#}"),
+        }
     }
 
     async fn fill_window(&self, is_full: bool) -> Result<()> {
@@ -580,8 +595,9 @@ impl Session {
         ready.map(|(name, _)| name.clone()).collect()
     }
 
-    /// Whether the app has been loaded and still answers.
+    /// Whether the app has been loaded, still answers, and isn't an error page of the browser's.
     async fn is_ready(&self, name: &str) -> bool {
+        const ANSWERS: &str = "location.protocol !== 'chrome-error:'";
         let tab = {
             let mut tabs = self.tabs.lock().await;
             let Some(app) = tabs.apps.get_mut(name).filter(|app| app.is_loaded) else {
@@ -592,7 +608,7 @@ impl Session {
         let Ok(Some(tab)) = tab else {
             return false;
         };
-        let answer = timeout(HOME_SCRIPT_TIMEOUT, evaluate::<bool>(&tab, "true", false));
+        let answer = timeout(HOME_SCRIPT_TIMEOUT, evaluate::<bool>(&tab, ANSWERS, false));
         matches!(answer.await, Ok(Ok(true)))
     }
 
@@ -605,7 +621,7 @@ impl Session {
         let browser = self.devtools.browser().await?;
         if tabs.shown.as_deref() == Some(name) {
             tabs.shown = None;
-            self.present(&mut tabs, &browser).await;
+            self.present_home(&mut tabs, &browser).await;
         }
         if let Some(app) = tabs.apps.remove(name) {
             for tab in app.tabs {
@@ -637,13 +653,52 @@ impl Session {
         }
         let browser = self.devtools.browser().await?;
         self.set_quiet(tabs.current_mut(), true).await;
-        tabs.shown = app.map(str::to_owned);
+        let left = std::mem::replace(&mut tabs.shown, app.map(str::to_owned));
         self.present(&mut tabs, &browser).await;
+        self.freeze(&mut tabs, left.as_deref()).await;
         Ok(true)
+    }
+
+    /// Freezes what has just left the TV. This stops the sound that `quiet.js` can't reach, such as
+    /// that of other sites' players inside a page. It also hides a page, so another has to be shown
+    /// first.
+    async fn freeze(&self, tabs: &mut Tabs, left: Option<&str>) {
+        let left = match left {
+            Some(name) => tabs.apps.get(name).map(|app| &app.tabs),
+            // The home page's clock and pairing code have to stay up to date.
+            None if self.is_home_in(&mut tabs.home).await => None,
+            None => Some(&tabs.home),
+        };
+        if let Some(tabs) = left {
+            set_frozen(tabs, true);
+        }
+    }
+
+    /// Whether the home page's tab is still on the home page.
+    async fn is_home_in(&self, tabs: &mut [Tab]) -> bool {
+        let Some(tab) = tabs.first_mut() else {
+            return false;
+        };
+        let Ok(tab) = self.connect_to(tab).await else {
+            return false;
+        };
+        let answer = timeout(QUIET_TIMEOUT, self.run_if_home(&tab, "true")).await;
+        matches!(answer, Ok(Ok(answer)) if answer == true)
+    }
+
+    /// Brings the home page forward after an app went away. It may still be closed from when that
+    /// was opened.
+    async fn present_home(&self, tabs: &mut Tabs, browser: &Connection) {
+        if let Ok(home) = self.connect_home_in(tabs).await {
+            let reopened = self.run_if_home(&home, REOPEN_HOME);
+            let _ = timeout(QUIET_TIMEOUT, reopened).await;
+        }
+        self.present(tabs, browser).await;
     }
 
     /// Brings forward what's meant to be on the TV, and lets it play.
     async fn present(&self, tabs: &mut Tabs, browser: &Connection) {
+        set_frozen(tabs.current(), false);
         if let Some(tab) = tabs.current().last() {
             activate_tab(browser, &tab.id).await;
         }
@@ -657,19 +712,18 @@ impl Session {
         let each = tabs.iter_mut().map(|tab| async {
             let change = async {
                 let connection = self.connect_to(tab).await?;
+                // All sent at once. A page that's busy gets to them later, but in this order.
                 if is_quiet {
-                    connection.run("Page.enable", json!({})).await?;
+                    connection.send("Page.enable", json!({}))?;
                     let params = json!({ "source": script });
-                    connection
-                        .run("Page.addScriptToEvaluateOnNewDocument", params)
-                        .await?;
+                    connection.send("Page.addScriptToEvaluateOnNewDocument", params)?;
                 } else {
                     // This also drops the script for new pages.
-                    connection.run("Page.disable", json!({})).await?;
+                    connection.send("Page.disable", json!({}))?;
                 }
                 evaluate::<Value>(&connection, &script, false).await
             };
-            // A tab that's stuck or gone can't be helped here.
+            // Whatever comes next doesn't wait for a tab that's stuck.
             let _ = timeout(QUIET_TIMEOUT, change).await;
         });
         join_all(each).await;
@@ -677,18 +731,22 @@ impl Session {
 
     /// False if the home page isn't in its tab, or its scripts can't reopen it.
     async fn reopen_home(&self) -> bool {
-        self.run_on_home("(reopenIris(), true)")
+        self.run_on_home(REOPEN_HOME)
             .await
             .is_ok_and(|reopened| reopened == true)
     }
 
     /// Runs the script only if the home page is in its tab, and returns false if it isn't.
     async fn run_on_home(&self, script: &str) -> Result<Value> {
-        let script = format!("location.href === {} && {script}", json!(self.home_url));
         let tab = self.connect_home().await?;
-        timeout(HOME_SCRIPT_TIMEOUT, evaluate(&tab, &script, false))
+        timeout(HOME_SCRIPT_TIMEOUT, self.run_if_home(&tab, script))
             .await
             .context("the home page took too long")?
+    }
+
+    async fn run_if_home(&self, tab: &Connection, script: &str) -> Result<Value> {
+        let script = format!("location.href === {} && {script}", json!(self.home_url));
+        evaluate(tab, &script, false).await
     }
 
     async fn run_action<T: DeserializeOwned>(&self, action: &PageAction) -> Result<T> {
@@ -779,7 +837,7 @@ impl Session {
         }
         let connection = self.connect_home_in(&mut tabs).await?;
         let browser = self.devtools.browser().await?;
-        self.present(&mut tabs, &browser).await;
+        self.present_home(&mut tabs, &browser).await;
         Ok(connection)
     }
 
@@ -835,6 +893,14 @@ impl Session {
         }
         tab.connection = Some(connection.clone());
         Ok(connection)
+    }
+}
+
+fn set_frozen(tabs: &[Tab], is_frozen: bool) {
+    let state = if is_frozen { "frozen" } else { "active" };
+    for connection in tabs.iter().filter_map(|tab| tab.connection.as_ref()) {
+        // If the tab is gone, there's nothing left to do.
+        let _ = connection.send("Page.setWebLifecycleState", json!({ "state": state }));
     }
 }
 

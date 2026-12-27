@@ -887,3 +887,24 @@ test("a quiet page that loads another keeps that quiet too", async () => {
   await tab.evaluate("new Promise((resolve) => setTimeout(resolve, 100))");
   assert.equal(await isPaused("#film"), false);
 });
+
+test("a busy page falls silent and plays again once it's free", async () => {
+  await open(OTHER, VIDEO);
+  await tab.evaluate("film.play()");
+  const source = (isQuiet) => `(${quietScript})(${isQuiet})`;
+  // Iris doesn't wait for the answers, so the page gets all of this while it's busy.
+  const block = () => tab.evaluate("setTimeout(() => { const end = Date.now() + 800; while (Date.now() < end); }, 0)");
+  const silence = () => [
+    tab.command("Page.enable"),
+    tab.command("Page.addScriptToEvaluateOnNewDocument", { source: source(true) }),
+    tab.evaluate(source(true)),
+  ];
+  await block();
+  await Promise.all(silence());
+  assert.equal(await isPaused("#film"), true);
+  await block();
+  await Promise.all([...silence(), tab.command("Page.disable"), tab.evaluate(source(false))]);
+  await tab.evaluate("film.play()");
+  await tab.evaluate("new Promise((resolve) => setTimeout(resolve, 100))");
+  assert.equal(await isPaused("#film"), false);
+});

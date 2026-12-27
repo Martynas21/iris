@@ -270,7 +270,10 @@ impl Browser {
             }
             Some(Answer::Result(result)) => (result.clone(), Duration::ZERO),
             Some(Answer::Late(result, delay)) => (result.clone(), *delay),
-            None => (self.usual_result(method, params), Duration::ZERO),
+            None => (
+                self.usual_result(method, action.as_deref(), params),
+                Duration::ZERO,
+            ),
         };
         let result = match action {
             // An answer that isn't a whole result is the value of the script.
@@ -282,7 +285,7 @@ impl Browser {
         (json!({ "result": result }), delay)
     }
 
-    fn usual_result(&mut self, method: &str, params: &Value) -> Value {
+    fn usual_result(&mut self, method: &str, action: Option<&str>, params: &Value) -> Value {
         match method {
             "Target.createTarget" => {
                 json!({ "targetId": self.add_tab() })
@@ -309,7 +312,7 @@ impl Browser {
             "Browser.getWindowForTarget" => json!({ "windowId": 7, "bounds": {} }),
             // Without a process, Iris can't bring a real app to the front during the tests.
             "SystemInfo.getProcessInfo" => json!({ "processInfo": [] }),
-            "Runtime.evaluate" if params["expression"] == "true" => json!(true),
+            "Runtime.evaluate" if action == Some("ping") => json!(true),
             "Runtime.evaluate" => Value::Null,
             _ => json!({}),
         }
@@ -323,8 +326,11 @@ fn action_in(expression: &str) -> String {
             return function.to_owned();
         }
     }
-    if expression == "true" {
+    if expression.contains("chrome-error:") {
         return "ping".to_owned();
+    }
+    if expression.starts_with("location.href") && expression.ends_with("&& true") {
+        return "home_check".to_owned();
     }
     if expression.contains("readyState") {
         return "loaded".to_owned();

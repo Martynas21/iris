@@ -229,6 +229,13 @@ pub struct CreatedTarget {
     pub target_id: TargetId,
 }
 
+/// The result of `Browser.getWindowForTarget`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    pub window_id: i64,
+}
+
 /// The result of `SystemInfo.getProcessInfo`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

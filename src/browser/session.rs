@@ -18,7 +18,7 @@ use super::{
     audio::{Audio, VolumeChange},
     devtools::{
         Connection, CreatedTarget, DevTools, Evaluated, Navigated, NavigationHistory, Processes,
-        TargetId, TargetInfo, Targets,
+        TargetId, TargetInfo, Targets, Window,
     },
     glide::Glide,
     script::{FullscreenChange, PageAction, Reaction},
@@ -70,6 +70,9 @@ pub struct Session {
 struct Fullscreen {
     /// Whether pages should fill the screen. Loading another page ends that, so it's done again.
     wanted: bool,
+    /// Whether Iris has put the whole window in full screen. Unlike a page's, that lasts when
+    /// another tab is shown, so the desktop isn't seen in between.
+    window: bool,
     /// The address of the page whose video was last seen playing, until it's seen paused or gone.
     playing: Option<String>,
     /// Whether a phone has just decided this for the current video, so it doesn't count as starting.
@@ -163,12 +166,7 @@ impl Session {
                 return Err(error);
             }
         }
-        let is_shown = self.show(Some(&tile.name), navigation).await?;
-        Ok(if is_shown {
-            Status::Opened
-        } else {
-            Status::Done
-        })
+        self.show_filled(Some(&tile.name), navigation).await
     }
 
     /// Shows the home page. One that's still there isn't reloaded, so its picture carries on.
@@ -188,12 +186,7 @@ impl Session {
                 return Ok(status);
             }
         }
-        let is_shown = self.show(None, navigation).await?;
-        Ok(if is_shown {
-            Status::Opened
-        } else {
-            Status::Done
-        })
+        self.show_filled(None, navigation).await
     }
 
     /// Goes back a page, and from an app's first page to the home page, but never past that.
@@ -250,10 +243,10 @@ impl Session {
             };
             if let Some(change) = change {
                 // A page that's still loading can fail to answer, and gets another chance later.
-                let Ok(status) = self.change_fullscreen(change).await else {
+                let changed = self.change_fullscreen(&mut fullscreen, change).await;
+                if changed.is_err() {
                     return Ok(page);
-                };
-                fullscreen.wanted = status == Status::Fullscreen;
+                }
                 page.fullscreen = fullscreen.wanted;
             }
             fullscreen.note(&page);
@@ -267,15 +260,71 @@ impl Session {
 
     async fn decide_fullscreen(&self, change: FullscreenChange) -> Result<Status> {
         let mut fullscreen = self.fullscreen.lock().await;
-        let status = self.change_fullscreen(change).await?;
-        fullscreen.wanted = status == Status::Fullscreen;
+        let status = self.change_fullscreen(&mut fullscreen, change).await?;
         fullscreen.decided = true;
         Ok(status)
     }
 
+    /// Fills the screen again after another tab was shown, without waiting for a phone to look.
+    async fn restore_fullscreen(&self) {
+        let restore = async {
+            let mut fullscreen = self.fullscreen.lock().await;
+            if fullscreen.wanted {
+                // If it fails, there's another chance when the page is read.
+                let _ = self
+                    .change_fullscreen(&mut fullscreen, FullscreenChange::Restore)
+                    .await;
+            }
+        };
+        let _ = timeout(FILL_TIMEOUT, restore).await;
+    }
+
+    /// Changes the page and the window together. The window goes first, or the page would leave
+    /// full screen again as the window changes.
+    async fn change_fullscreen(
+        &self,
+        fullscreen: &mut Fullscreen,
+        change: FullscreenChange,
+    ) -> Result<Status> {
+        let is_leaving = change == FullscreenChange::Toggle && fullscreen.wanted;
+        if !is_leaving && !fullscreen.window {
+            match self.fill_window(true).await {
+                Ok(()) => fullscreen.window = true,
+                Err(error) => eprintln!("could not fill the screen with the window: {error:#}"),
+            }
+        }
+        let result = self.change_page_fullscreen(change).await;
+        if let Ok(status) = &result {
+            fullscreen.wanted = *status == Status::Fullscreen;
+        }
+        if fullscreen.window && !fullscreen.wanted {
+            match self.fill_window(false).await {
+                Ok(()) => fullscreen.window = false,
+                Err(error) => eprintln!("could not restore the window: {error:#}"),
+            }
+        }
+        result
+    }
+
+    async fn fill_window(&self, is_full: bool) -> Result<()> {
+        let id = self.shown_tab().await?;
+        let browser = self.devtools.browser().await?;
+        let params = json!({ "targetId": id });
+        let window: Window = browser.call("Browser.getWindowForTarget", params).await?;
+        let state = if is_full { "fullscreen" } else { "normal" };
+        let params = json!({ "windowId": window.window_id, "bounds": { "windowState": state } });
+        browser.run("Browser.setWindowBounds", params).await
+    }
+
+    async fn shown_tab(&self) -> Result<TargetId> {
+        let tabs = self.tabs.lock().await;
+        let tab = tabs.current().last().context("there is no tab")?;
+        Ok(tab.id.clone())
+    }
+
     /// On macOS, only the app in front may fill the screen. Iris starts the browser behind the
     /// others, so it's brought to the front, but only if it turns out to be needed.
-    async fn change_fullscreen(&self, change: FullscreenChange) -> Result<Status> {
+    async fn change_page_fullscreen(&self, change: FullscreenChange) -> Result<Status> {
         const ATTEMPTS: usize = 12;
         const PAUSE: Duration = Duration::from_millis(120);
         for attempt in 0..ATTEMPTS {
@@ -297,10 +346,7 @@ impl Session {
     }
 
     async fn bring_to_front(&self) -> Result<()> {
-        let id = {
-            let tabs = self.tabs.lock().await;
-            tabs.current().last().context("there is no tab")?.id.clone()
-        };
+        let id = self.shown_tab().await?;
         let browser = self.devtools.browser().await?;
         let params = json!({ "targetId": id });
         browser.run("Target.activateTarget", params).await?;
@@ -389,7 +435,7 @@ impl Session {
                 .await?;
                 if *action == PageAction::Tap {
                     // The tap itself has worked, even if it led to a page that can't answer yet.
-                    let retry = self.change_fullscreen(FullscreenChange::Retry);
+                    let retry = self.change_page_fullscreen(FullscreenChange::Retry);
                     let _ = timeout(FILL_TIMEOUT, retry).await;
                 }
             }
@@ -567,6 +613,15 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Puts an app or the home page on the TV, in full screen if the last one was.
+    async fn show_filled(&self, app: Option<&str>, navigation: u64) -> Result<Status> {
+        if !self.show(app, navigation).await? {
+            return Ok(Status::Done);
+        }
+        self.restore_fullscreen().await;
+        Ok(Status::Opened)
     }
 
     /// Puts an app or the home page on the TV, and silences what was there. False, changing nothing,

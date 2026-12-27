@@ -1155,3 +1155,83 @@ async fn opening_an_app_that_is_still_loading_shows_it_once() {
     assert_eq!(tab_on_tv(&iris, &browser).await, "tab-2");
     assert_eq!(ready(&iris).await, json!(["<b>Films</b>", "Music"]));
 }
+
+/// The changes to the window, and what the pages were asked to do about filling the screen.
+fn window_steps(browser: &FakeBrowser) -> Vec<String> {
+    let calls = browser.take_calls().into_iter();
+    calls
+        .filter_map(|(method, params)| {
+            if method == "Browser.setWindowBounds" {
+                assert_eq!(params["windowId"], 7);
+                let state = params["bounds"]["windowState"].as_str().unwrap();
+                return Some(format!("window {state}"));
+            }
+            let script = params["expression"].as_str()?;
+            let (_, change) = script.rsplit_once(r#""action":"fullscreen","argument":""#)?;
+            Some(format!("page {}", change.split('"').next().unwrap()))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_window_fills_the_screen_before_the_page_does_and_stays_full_between_apps() {
+    let (iris, browser) = iris_with_app().await;
+    browser.take_calls();
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    go(&iris, "fullscreen").await;
+    assert_eq!(window_steps(&browser), ["window fullscreen", "page toggle"]);
+
+    go(&iris, "home").await;
+    assert!(browser.calls_to("tab-1").contains(&"fullscreen".to_owned()));
+    assert_eq!(window_steps(&browser), ["page restore"]);
+    open(&iris, "<b>Films</b>").await.unwrap();
+    assert!(browser.calls_to("tab-2").contains(&"fullscreen".to_owned()));
+    assert_eq!(window_steps(&browser), ["page restore"]);
+    browser.answer("Page.getNavigationHistory", history(0));
+    go(&iris, "back").await;
+    assert_eq!(window_steps(&browser), ["page restore"]);
+}
+
+#[tokio::test]
+async fn the_window_is_restored_once_the_screen_is_not_filled() {
+    let (iris, browser) = iris_with_app().await;
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    go(&iris, "fullscreen").await;
+    browser.take_calls();
+    browser.answer("fullscreen", json!({ "done": "windowed" }));
+    go(&iris, "fullscreen").await;
+    assert_eq!(window_steps(&browser), ["page toggle", "window normal"]);
+
+    // Nothing is left to restore in the next app.
+    go(&iris, "home").await;
+    assert!(window_steps(&browser).is_empty());
+
+    browser.answer("fullscreen", json!({ "done": "refused" }));
+    go(&iris, "fullscreen").await;
+    let steps = window_steps(&browser);
+    assert_eq!(steps.first().unwrap(), "window fullscreen");
+    assert_eq!(steps.last().unwrap(), "window normal");
+}
+
+#[tokio::test]
+async fn the_window_is_filled_after_a_switch_if_the_site_had_filled_the_screen_itself() {
+    let (iris, browser) = iris_with_app().await;
+    browser.answer("read", page(true));
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    browser.take_calls();
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    go(&iris, "home").await;
+    assert_eq!(
+        window_steps(&browser),
+        ["window fullscreen", "page restore"]
+    );
+}
+
+#[tokio::test]
+async fn a_window_that_cannot_fill_the_screen_does_not_stop_the_page() {
+    let (iris, browser) = iris_with_app().await;
+    browser.fail("Browser.setWindowBounds", "not supported");
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    let toggled = iris.command(json!({ "command": "fullscreen" })).await;
+    assert_eq!(toggled, Ok(json!("fullscreen")));
+}

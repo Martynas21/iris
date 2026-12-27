@@ -220,6 +220,76 @@ test("a long page can be scrolled to reach the rest", async () => {
   assert.deepEqual(titles(await read()), ["Bottom", "Scroll up"]);
 });
 
+// Rows of three videos, and what the page's scroll position was on every frame.
+const VIDEOS = (count) => Array.from({ length: count }, (_, i) =>
+  `<a href="/watch?v=${String(i).padStart(11, "0")}" style="width:30%;height:200px;margin:0 0 40px">Video ${i}</a>`).join("");
+const RECORDER = `<script>
+  window.frames = [];
+  const record = () => { frames.push((document.querySelector("#area") ?? document.scrollingElement).scrollTop); requestAnimationFrame(record); };
+  record();
+</script>`;
+const video = (i) => `https://www.youtube.com/watch?v=${String(i).padStart(11, "0")}`;
+const scrollToVideo = (i, progress = 0) => act("scroll_to", { card: video(i), next: video(i + 1), progress });
+const middleOfVideo = (i) => tab.run((i) => {
+  const { top, height } = document.querySelectorAll("a")[i].getBoundingClientRect();
+  return top + height / 2;
+}, i);
+const stopped = async () => assert.ok(await tab.waitFor(() => window.frames.length > 10 && new Set(window.frames.slice(-10)).size === 1, 5000));
+
+test("the page follows the phone without stopping or jumping", async () => {
+  await open("https://www.youtube.com/", VIDEOS(60) + RECORDER);
+  await scrollToVideo(6);
+  await stopped();
+  await tab.evaluate("window.frames = []");
+  // As a phone would send them, through 18 cards, which are six rows.
+  for (let i = 0; i < 36; i++) {
+    await scrollToVideo(6 + Math.floor(i / 2), (i % 2) / 2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await stopped();
+  const frames = await tab.evaluate("window.frames");
+  const steps = frames.slice(1).map((at, index) => at - frames[index]);
+  const total = frames.at(-1) - frames[0];
+  assert.ok(total > 1000, `${total}`);
+  assert.ok(steps.every((step) => step >= 0), "it went back");
+  // A row is 240 pixels.
+  assert.ok(Math.max(...steps) < 80, `it jumped by ${Math.max(...steps)}`);
+  const moving = steps.slice(steps.findIndex(Boolean), steps.findLastIndex(Boolean));
+  assert.ok(moving.filter((step) => !step).length < moving.length / 10, "it stopped on the way");
+});
+
+test("the page settles on the phone's row, also after changing direction", async () => {
+  await open("https://www.youtube.com/", VIDEOS(60) + RECORDER);
+  await scrollToVideo(50);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  for (const i of [30, 31, 32]) {
+    await scrollToVideo(i, 0.5);
+    await stopped();
+    const distance = Math.abs((await middleOfVideo(i)) - 360);
+    assert.ok(distance <= 120, `video ${i} is ${distance} away from the middle`);
+  }
+});
+
+test("cards in an area that scrolls inside the page are followed too", async () => {
+  await open("https://www.youtube.com/", `<div id="area" style="height:600px;overflow-y:auto">${VIDEOS(60)}</div>${RECORDER}`);
+  await scrollToVideo(31, 0.5);
+  await stopped();
+  assert.ok(Math.abs((await middleOfVideo(31)) - 300) < 2);
+  assert.equal(await tab.evaluate("scrollY"), 0);
+});
+
+test("Netflix's rows are followed, and a card that's gone is ignored", async () => {
+  const row = (i) => `<div data-uia="carousel-row-section-${i}"><h2>Row ${i}</h2>${[1, 2, 3].map((n) => `<a href="/watch/${i}${n}"><img width="200" height="100"></a>`).join("")}</div>`;
+  await open(NETFLIX, Array.from({ length: 20 }, (_, i) => row(i)).join("") + RECORDER);
+  await act("scroll_to", { card: "title:10:101", next: "title:11:111", progress: 0.5 });
+  await stopped();
+  assert.ok(Math.abs((await middleOfVideo(30)) - 360) < 2);
+  const before = await tab.evaluate("scrollY");
+  assert.deepEqual(await act("scroll_to", { card: "title:99:1", next: null, progress: 0 }), { done: "done" });
+  await stopped();
+  assert.equal(await tab.evaluate("scrollY"), before);
+});
+
 // A video, and a stand-in for YouTube's own player around it, which keeps what it's told in `window.calls`.
 const YOUTUBE_PLAYER = `
   <style>#movie_player, video { display: block; width: 100vw; height: 90vh }</style>

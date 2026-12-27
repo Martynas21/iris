@@ -423,12 +423,30 @@ test("the TV follows the phone's scrolling", async () => {
   await see(() => document.querySelectorAll(".cards button").length === 48);
   await tab.command("Input.dispatchMouseEvent", { type: "mouseWheel", x: 100, y: 300, deltaX: 0, deltaY: 600 });
   await see(() => scrollY > 300);
-  const atMiddle = () => tab.run(() =>
-    [...document.querySelectorAll(".cards button")].find((card) => card.getBoundingClientRect().bottom >= innerHeight / 2).dataset.card);
   await pause(600);
-  const card = await atMiddle();
-  assert.notEqual(card, "Film:0");
-  assert.deepEqual(iris.commands.at(-1), { command: "scroll_to", card });
+  // The first card of the line in the middle, and how far the middle is on the way to the next line.
+  const middle = await tab.run(() => {
+    const cards = [...document.querySelectorAll(".cards button")].map((card) => ({ id: card.dataset.card, top: card.getBoundingClientRect().top }));
+    const current = cards.findLast(({ top }) => top <= innerHeight / 2);
+    const next = cards.find(({ top }) => top > innerHeight / 2);
+    const first = cards.find(({ top }) => top === current.top);
+    return { card: first.id, next: next.id, progress: (innerHeight / 2 - current.top) / (next.top - current.top) };
+  });
+  const { command, progress, ...place } = iris.commands.at(-1);
+  assert.equal(command, "scroll_to");
+  assert.notEqual(place.card, "Film:0");
+  assert.deepEqual(place, { card: middle.card, next: middle.next });
+  assert.ok(Math.abs(progress - middle.progress) < 0.01, `${progress}, ${middle.progress}`);
+});
+
+test("the TV gets to both ends of the page with the phone", async () => {
+  await open(BROWSE);
+  await see(() => document.querySelectorAll(".cards button").length === 48);
+  const key = (key, code) => tab.command("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code });
+  await key("End", 35);
+  await until(() => iris.commands.at(-1)?.card === "New film:0" && iris.commands.at(-1).progress === 1);
+  await key("Home", 36);
+  await until(() => iris.commands.at(-1).card === "Film:0" && iris.commands.at(-1).progress === 0);
 });
 
 async function openTouchpad() {

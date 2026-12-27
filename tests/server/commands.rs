@@ -169,7 +169,7 @@ async fn a_closed_tab_is_opened_again_once() {
     // Even when the new tab can't be brought to the front.
     browser.fail("Target.activateTarget", "failed");
     browser.answer("toggle", json!({ "done": "playing" }));
-    browser.close_tabs();
+    browser.close_tabs().await;
     for _ in 0..2 {
         let status = iris.command(json!({ "command": "play_pause" })).await;
         assert_eq!(status, Ok(json!("playing")));
@@ -262,12 +262,6 @@ async fn the_page_can_leave_navigating_and_the_mouse_to_iris() {
             json!({ "click": { "x": 3, "y": 4 } }),
             vec![moved, button("mousePressed"), button("mouseReleased")],
         ),
-        (
-            "wheel",
-            json!({ "command": "scroll", "by": 0.5 }),
-            json!({ "wheel": { "x": 3, "y": 4, "by": 360 } }),
-            vec![json!({ "type": "mouseWheel", "x": 3.0, "y": 4.0, "deltaX": 0, "deltaY": 360.0 })],
-        ),
     ] {
         browser.answer(action, reaction);
         assert_eq!(iris.command(command).await, Ok(json!("done")), "{action}");
@@ -277,6 +271,82 @@ async fn the_page_can_leave_navigating_and_the_mouse_to_iris() {
             "{action}"
         );
     }
+}
+
+fn scroll(by: f64) -> Value {
+    json!({ "command": "scroll", "by": by })
+}
+
+fn wheel(by: f64) -> Value {
+    json!({ "wheel": { "x": 3, "y": 4, "by": by } })
+}
+
+/// How far each turn of the wheel since the last look went.
+fn turns(browser: &FakeBrowser) -> Vec<f64> {
+    let events = browser.take("Input.dispatchMouseEvent").into_iter();
+    events
+        .filter(|event| event["type"] == "mouseWheel")
+        .map(|event| {
+            assert_eq!((&event["x"], &event["y"]), (&json!(3.0), &json!(4.0)));
+            event["deltaY"].as_f64().unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn scrolling_is_spread_over_small_steps_that_add_up() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("wheel", wheel(200.0));
+    for _ in 0..2 {
+        assert_eq!(iris.command(scroll(0.2)).await, Ok(json!("done")));
+    }
+    sleep(Duration::from_secs(1)).await;
+    let turns = turns(&browser);
+    assert!(turns.len() > 5, "{turns:?}");
+    assert!(
+        turns.iter().all(|by| *by > 0.0 && *by <= 200.0),
+        "{turns:?}"
+    );
+    assert!((turns.iter().sum::<f64>() - 400.0).abs() < 0.001);
+}
+
+#[tokio::test]
+async fn scrolling_the_other_way_drops_what_was_left() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("wheel", wheel(5000.0));
+    iris.command(scroll(1.0)).await.unwrap();
+    browser.answer("wheel", wheel(-100.0));
+    iris.command(scroll(-0.1)).await.unwrap();
+    sleep(Duration::from_secs(1)).await;
+    let turns = turns(&browser);
+    let first_back = turns.iter().position(|by| *by < 0.0).unwrap();
+    assert!(turns[first_back..].iter().all(|by| *by < 0.0), "{turns:?}");
+    assert!((turns[first_back..].iter().sum::<f64>() + 100.0).abs() < 0.001);
+}
+
+#[tokio::test]
+async fn a_tap_or_another_page_stops_the_scrolling() {
+    for command in ["tap", "home"] {
+        let (iris, browser) = iris_with_tv().await;
+        browser.answer("wheel", wheel(5000.0));
+        browser.answer("tap", json!({ "click": { "x": 3, "y": 4 } }));
+        iris.command(scroll(1.0)).await.unwrap();
+        iris.command(json!({ "command": command })).await.unwrap();
+        turns(&browser);
+        sleep(Duration::from_millis(200)).await;
+        assert!(turns(&browser).is_empty(), "{command}");
+    }
+}
+
+#[tokio::test]
+async fn commands_share_one_connection_to_the_tab() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    for _ in 0..3 {
+        let point = json!({ "command": "point", "x": 0.1, "y": 0.1 });
+        iris.command(point).await.unwrap();
+    }
+    assert_eq!(browser.connections(), 1);
 }
 
 #[tokio::test]

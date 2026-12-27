@@ -2,7 +2,7 @@
 //!
 //! [1]: https://chromedevtools.github.io/devtools-protocol/
 
-use std::{fmt, net::Ipv4Addr, time::Duration};
+use std::{collections::HashMap, fmt, net::Ipv4Addr, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -14,6 +14,7 @@ use serde::{
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
+    sync::{mpsc, oneshot},
     time::{sleep, timeout},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
@@ -81,11 +82,18 @@ impl DevTools {
     }
 }
 
-/// A `DevTools` WebSocket, for the browser or for a tab.
-#[derive(Debug)]
+/// A `DevTools` WebSocket, for the browser or for a tab. Its clones share it, and their calls don't
+/// wait for each other.
+#[derive(Clone, Debug)]
 pub struct Connection {
-    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
-    last_id: u32,
+    calls: mpsc::UnboundedSender<Call>,
+}
+
+#[derive(Debug)]
+struct Call {
+    method: String,
+    params: Value,
+    reply: oneshot::Sender<Reply>,
 }
 
 impl Connection {
@@ -93,46 +101,87 @@ impl Connection {
         let (socket, _) = timeout(TIMEOUT, connect_async(url))
             .await
             .context("connecting to the TV browser timed out")??;
-        Ok(Self { socket, last_id: 0 })
+        let (calls, receiver) = mpsc::unbounded_channel();
+        tokio::spawn(exchange(socket, receiver));
+        Ok(Self { calls })
+    }
+
+    /// Whether the tab or the browser is gone.
+    pub fn is_closed(&self) -> bool {
+        self.calls.is_closed()
     }
 
     /// Calls a method and returns its result.
-    pub async fn call<R: DeserializeOwned>(&mut self, method: &str, params: Value) -> Result<R> {
-        timeout(TIMEOUT, self.exchange(method, params))
+    pub async fn call<R: DeserializeOwned>(&self, method: &str, params: Value) -> Result<R> {
+        const CLOSED: &str = "the browser closed the connection";
+        let (sender, receiver) = oneshot::channel();
+        let call = Call {
+            method: method.to_owned(),
+            params,
+            reply: sender,
+        };
+        self.calls.send(call).ok().context(CLOSED)?;
+        let reply = timeout(TIMEOUT, receiver)
             .await
             .with_context(|| format!("{method} timed out"))?
+            .context(CLOSED)?;
+        if let Some(error) = reply.error {
+            bail!("{method} failed: {}", error.message);
+        }
+        serde_json::from_value(reply.result)
+            .with_context(|| format!("unexpected result of {method}"))
     }
 
     /// Calls a method whose result doesn't matter.
-    pub async fn run(&mut self, method: &str, params: Value) -> Result<()> {
+    pub async fn run(&self, method: &str, params: Value) -> Result<()> {
         self.call::<IgnoredAny>(method, params).await?;
         Ok(())
     }
+}
 
-    async fn exchange<R: DeserializeOwned>(&mut self, method: &str, params: Value) -> Result<R> {
-        self.last_id += 1;
-        let request = json!({ "id": self.last_id, "method": method, "params": params });
-        self.socket.send(Message::text(request.to_string())).await?;
-        while let Some(message) = self.socket.next().await {
-            let Message::Text(text) = message? else {
-                continue;
-            };
-            let reply: Reply = serde_json::from_str(&text)?;
-            // The rest are events.
-            if reply.id != Some(self.last_id) {
-                continue;
+/// Sends the calls and hands out the replies, until either side is gone. Calls that are still
+/// waiting then fail.
+async fn exchange(
+    mut socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    mut calls: mpsc::UnboundedReceiver<Call>,
+) {
+    let mut waiting = HashMap::new();
+    let mut last_id = 0;
+    loop {
+        tokio::select! {
+            call = calls.recv() => {
+                let Some(Call { method, params, reply }) = call else {
+                    return;
+                };
+                // Some have given up.
+                waiting.retain(|_, reply: &mut oneshot::Sender<Reply>| !reply.is_closed());
+                last_id += 1;
+                waiting.insert(last_id, reply);
+                let request = json!({ "id": last_id, "method": method, "params": params });
+                if socket.send(Message::text(request.to_string())).await.is_err() {
+                    return;
+                }
             }
-            if let Some(error) = reply.error {
-                bail!("{method} failed: {}", error.message);
+            message = socket.next() => {
+                let Some(Ok(message)) = message else {
+                    return;
+                };
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let Ok(reply) = serde_json::from_str::<Reply>(&text) else {
+                    return;
+                };
+                // The rest are events.
+                if let Some(sender) = reply.id.and_then(|id| waiting.remove(&id)) {
+                    let _ = sender.send(reply);
+                }
             }
-            return serde_json::from_value(reply.result)
-                .with_context(|| format!("unexpected result of {method}"));
         }
-        bail!("the browser closed the connection")
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Reply {
     id: Option<u32>,
     #[serde(default)]
@@ -140,7 +189,7 @@ struct Reply {
     error: Option<ProtocolError>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct ProtocolError {
     message: String,
 }

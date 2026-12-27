@@ -500,7 +500,7 @@ const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, "
 const places = new Map();
 let returnTo = null;
 let scrolledByHand = false;
-let sentCard = "";
+let sentPlace = "";
 let arrivedAt = 0;
 
 function showPage(latest, isCurrent) {
@@ -520,7 +520,7 @@ function showPage(latest, isCurrent) {
     place = newPlace;
     arrivedAt = waiting?.since ?? Date.now();
     scrolledByHand = false;
-    sentCard = "";
+    sentPlace = "";
     wantsSeasons = false;
     padScroll = 0;
     forgetCards();
@@ -663,12 +663,25 @@ new IntersectionObserver(([{ isIntersecting }]) => body.classList.toggle("past",
 async function follow() {
   const cards = [...document.querySelectorAll("#rows section:not(.strip) .cards > button, #rows .strip .cards > button:first-child")];
   if (touchpad || !scrolledByHand || player || page?.details || find("dialog[open]") || !cards.length || find("#rows").hidden) return;
-  const atEnd = innerHeight + scrollY >= root.scrollHeight - 50;
-  const middle = innerHeight / 2;
-  const card = atEnd ? cards.at(-1) : cards.find((card) => card.getBoundingClientRect().bottom >= middle);
-  if (!card || card.dataset.card === sentCard) return;
-  sentCard = card.dataset.card;
-  await send({ command: "scroll_to", card: sentCard });
+  // The TV shows what's in the middle of the phone. Towards either end of the page, that place moves to
+  // the edge of the screen, so that the TV gets to the end too.
+  const half = innerHeight / 2;
+  const left = root.scrollHeight - innerHeight - scrollY;
+  const line = clamp(scrollY, 0, half) + half - clamp(left, 0, half);
+  // One card for each line of them.
+  const starts = [];
+  for (const card of cards) {
+    const { top, bottom } = card.getBoundingClientRect();
+    if (!starts.length || top >= starts.at(-1).bottom) starts.push({ id: card.dataset.card, top, bottom });
+  }
+  const index = Math.max(0, starts.findLastIndex(({ top }) => top <= line));
+  const [current, next] = [starts[index], starts[index + 1]];
+  const progress = clamp((line - current.top) / ((next?.top ?? current.bottom) - current.top), 0, 1);
+  const command = { command: "scroll_to", card: current.id, next: next?.id, progress: Math.round(progress * 1000) / 1000 };
+  const wanted = JSON.stringify(command);
+  if (wanted === sentPlace) return;
+  sentPlace = wanted;
+  await send(command);
 }
 
 async function repeat(task, delay) {
@@ -695,5 +708,5 @@ startLandscape(() => ({
 }));
 repeat(refresh, 1000);
 repeat(async () => { if (player?.seekable && !document.hidden) showPosition(); }, 250);
-repeat(follow, 250);
+repeat(follow, 50);
 repeat(movePointer, 30);

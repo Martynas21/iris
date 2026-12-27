@@ -15,7 +15,11 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, time::sleep};
+use tokio::{
+    net::TcpListener,
+    sync::mpsc,
+    time::{interval, sleep},
+};
 
 /// A command that the browser received, and its parameters.
 pub type Call = (String, Value);
@@ -30,6 +34,8 @@ struct Browser {
     port: u16,
     tabs: Vec<String>,
     opened: usize,
+    /// How many times a tab has been connected to.
+    connections: usize,
     calls: Vec<Call>,
     answers: HashMap<&'static str, Answer>,
 }
@@ -52,6 +58,7 @@ impl FakeBrowser {
             port,
             tabs: vec!["restored".into()],
             opened: 0,
+            connections: 0,
             calls: Vec::new(),
             answers: HashMap::new(),
         }));
@@ -85,8 +92,14 @@ impl FakeBrowser {
         self.state.lock().unwrap().tabs.clone()
     }
 
-    pub fn close_tabs(&self) {
+    pub async fn close_tabs(&self) {
         self.state.lock().unwrap().tabs.clear();
+        // Iris hears of it a moment later.
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    pub fn connections(&self) -> usize {
+        self.state.lock().unwrap().connections
     }
 
     pub fn take_calls(&self) -> Vec<Call> {
@@ -110,7 +123,7 @@ async fn version(State(state): State<Shared>) -> Json<Value> {
 }
 
 async fn browser_socket(State(state): State<Shared>, socket: WebSocketUpgrade) -> Response {
-    socket.on_upgrade(|socket| serve(socket, state))
+    socket.on_upgrade(|socket| serve(socket, state, None))
 }
 
 async fn tab_socket(
@@ -121,27 +134,49 @@ async fn tab_socket(
     if !state.lock().unwrap().tabs.contains(&id) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    socket.on_upgrade(|socket| serve(socket, state))
+    state.lock().unwrap().connections += 1;
+    socket.on_upgrade(|socket| serve(socket, state, Some(id)))
 }
 
-async fn serve(mut socket: WebSocket, state: Shared) {
-    while let Some(Ok(message)) = socket.recv().await {
+/// Serves until the client leaves or the tab is closed. A late answer doesn't hold up the others.
+async fn serve(mut socket: WebSocket, state: Shared, tab: Option<String>) {
+    let (replies, mut ready) = mpsc::unbounded_channel::<Value>();
+    let mut look = interval(Duration::from_millis(5));
+    loop {
+        let message = tokio::select! {
+            message = socket.recv() => message,
+            Some(reply) = ready.recv() => {
+                // Real browsers mix events in with the replies.
+                let event = json!({ "method": "Inspector.event", "params": {} });
+                for message in [event, reply] {
+                    if socket.send(message.to_string().into()).await.is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
+            _ = look.tick() => {
+                if tab.as_ref().is_some_and(|tab| !state.lock().unwrap().tabs.contains(tab)) {
+                    return;
+                }
+                continue;
+            }
+        };
+        let Some(Ok(message)) = message else {
+            return;
+        };
         let Message::Text(text) = message else {
             continue;
         };
         let request: Value = serde_json::from_str(&text).unwrap();
         let method = request["method"].as_str().unwrap();
-        let (answer, delay) = state.lock().unwrap().carry_out(method, &request["params"]);
-        sleep(delay).await;
-        // Real browsers mix events in with the replies.
-        let event = json!({ "method": "Inspector.event", "params": {} });
-        let mut reply = answer;
+        let (mut reply, delay) = state.lock().unwrap().carry_out(method, &request["params"]);
         reply["id"] = request["id"].clone();
-        for message in [event, reply] {
-            if socket.send(message.to_string().into()).await.is_err() {
-                return;
-            }
-        }
+        let replies = replies.clone();
+        tokio::spawn(async move {
+            sleep(delay).await;
+            let _ = replies.send(reply);
+        });
     }
 }
 

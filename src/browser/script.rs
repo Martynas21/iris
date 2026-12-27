@@ -35,8 +35,13 @@ pub enum PageAction {
     Search(String),
     /// Activates a card, section, button or menu option by its ID.
     Select(String),
-    /// Scrolls the page to a card.
-    ScrollTo(String),
+    /// Scrolls the page to a place between two cards, or past the last one.
+    ScrollTo {
+        card: String,
+        next: Option<String>,
+        /// How far from the start of one to the start of the other, from 0 to 1.
+        progress: f64,
+    },
     /// Moves the pointer, by fractions of the screen's width.
     Point {
         x: f64,

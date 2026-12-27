@@ -112,7 +112,15 @@ async fn carry_out(state: &AppState, command: TvCommand) -> Result<Status> {
         }
         TvCommand::PlayPause => PageAction::Toggle,
         TvCommand::Select { card } => PageAction::Select(card),
-        TvCommand::ScrollTo { card } => PageAction::ScrollTo(card),
+        TvCommand::ScrollTo {
+            card,
+            next,
+            progress,
+        } => PageAction::ScrollTo {
+            card,
+            next,
+            progress,
+        },
         TvCommand::Search { query } => PageAction::Search(query),
         TvCommand::Seek { seconds } => PageAction::Seek(seconds),
         TvCommand::Skip { seconds } => PageAction::Skip(seconds),

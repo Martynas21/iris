@@ -16,6 +16,7 @@ use super::{
         Connection, CreatedTarget, DevTools, Evaluated, Navigated, NavigationHistory, TargetId,
         Targets,
     },
+    glide::Glide,
     script::{PageAction, Reaction},
 };
 use crate::{
@@ -27,12 +28,20 @@ use crate::{
 /// How long the home page's scripts get. Its closing animation takes 900 ms.
 const HOME_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1500);
 
+#[derive(Debug)]
+struct Tab {
+    id: TargetId,
+    /// Kept open, because connecting for each command would slow down the pointer and scrolling.
+    connection: Option<Connection>,
+}
+
 /// The browser tab that's shown on the TV.
 #[derive(Debug)]
 pub struct Session {
     devtools: DevTools,
     home_url: String,
-    tab: Mutex<TargetId>,
+    tab: Mutex<Tab>,
+    glide: Glide,
     /// How many times a page has been asked for, so that a waiting `open` can tell it's out of date.
     navigations: AtomicU64,
     /// The volume last set from a phone, to carry over to other pages.
@@ -70,9 +79,9 @@ impl Session {
 
     /// Shows the home page in a browser that's already running, and closes its other tabs.
     pub async fn attach(devtools: DevTools, home_url: String) -> Result<Self> {
-        let mut browser = devtools.browser().await?;
-        let tab = create_tab(&mut browser, &home_url).await?;
-        for restored in tabs(&mut browser).await? {
+        let browser = devtools.browser().await?;
+        let tab = create_tab(&browser, &home_url).await?;
+        for restored in tabs(&browser).await? {
             if restored == tab {
                 continue;
             }
@@ -84,7 +93,11 @@ impl Session {
         Ok(Self {
             devtools,
             home_url,
-            tab: Mutex::new(tab),
+            tab: Mutex::new(Tab {
+                id: tab,
+                connection: None,
+            }),
+            glide: Glide::default(),
             navigations: AtomicU64::new(0),
             audio: Mutex::new(None),
         })
@@ -114,7 +127,7 @@ impl Session {
     /// Goes back a page, but never past the home page.
     pub async fn back(&self) -> Result<Status> {
         self.start_navigation();
-        let mut tab = self.connect().await?;
+        let tab = self.connect().await?;
         // Until an app appears, the home page is still there, and going back is staying on it.
         tab.run("Page.stopLoading", json!({})).await?;
         let history = tab.call("Page.getNavigationHistory", json!({})).await?;
@@ -155,6 +168,7 @@ impl Session {
         match self.run_action(action).await? {
             Reaction::Done(status) => return Ok(status),
             Reaction::Navigate(url) => {
+                self.glide.stop();
                 // Not if another page has been asked for while the script ran.
                 let next = navigation + 1;
                 let is_latest = self.navigations.compare_exchange(
@@ -173,6 +187,8 @@ impl Session {
                     .await?;
             }
             Reaction::Click { x, y } => {
+                // Or the page would move away under the pointer.
+                self.glide.stop();
                 let button = |kind| json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 });
                 self.send_mouse([
                     json!({ "type": "mouseMoved", "x": x, "y": y }),
@@ -182,17 +198,14 @@ impl Session {
                 .await?;
             }
             Reaction::Wheel { x, y, by } => {
-                self.send_mouse([
-                    json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": by }),
-                ])
-                .await?;
+                self.glide.push(self.connect().await?, x, y, by);
             }
         }
         Ok(Status::Done)
     }
 
     async fn send_mouse(&self, events: impl IntoIterator<Item = Value>) -> Result<()> {
-        let mut tab = self.connect().await?;
+        let tab = self.connect().await?;
         for event in events {
             tab.run("Input.dispatchMouseEvent", event).await?;
         }
@@ -200,12 +213,13 @@ impl Session {
     }
 
     fn start_navigation(&self) -> u64 {
+        self.glide.stop();
         self.navigations.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// Loads a page, unless another has been asked for since the given navigation.
     async fn load(&self, url: &str, navigation: u64) -> Result<Status> {
-        let mut tab = self.connect().await?;
+        let tab = self.connect().await?;
         let is_latest = || self.navigations.load(Ordering::Relaxed) == navigation;
         if !is_latest() {
             return Ok(Status::Done);
@@ -231,41 +245,48 @@ impl Session {
     /// Runs the script only if the tab is on the home page, and returns false if it isn't.
     async fn run_on_home(&self, script: &str) -> Result<Value> {
         let script = format!("location.href === {} && {script}", json!(self.home_url));
-        let mut tab = self.connect().await?;
-        timeout(HOME_SCRIPT_TIMEOUT, evaluate(&mut tab, &script, false))
+        let tab = self.connect().await?;
+        timeout(HOME_SCRIPT_TIMEOUT, evaluate(&tab, &script, false))
             .await
             .context("the home page took too long")?
     }
 
     async fn run_action<T: DeserializeOwned>(&self, action: &PageAction) -> Result<T> {
-        let mut tab = self.connect().await?;
-        evaluate(&mut tab, &action.to_string(), action.needs_user()).await
+        let tab = self.connect().await?;
+        evaluate(&tab, &action.to_string(), action.needs_user()).await
     }
 
     /// Connects to the TV's tab, or to a new one if it was closed.
     async fn connect(&self) -> Result<Connection> {
-        let id = self.tab.lock().await.clone();
-        if let Ok(tab) = self.devtools.tab(&id).await {
-            return Ok(tab);
+        // Held until there's a connection, so that only one tab is opened.
+        let mut tab = self.tab.lock().await;
+        if let Some(connection) = &tab.connection
+            && !connection.is_closed()
+        {
+            return Ok(connection.clone());
         }
-        // Held until there's a tab again, so that only one is opened.
-        let mut id = self.tab.lock().await;
-        let mut browser = self
-            .devtools
-            .browser()
-            .await
-            .context("could not reach the TV browser; restart Iris")?;
-        if !tabs(&mut browser).await?.contains(&id) {
-            *id = create_tab(&mut browser, &self.home_url).await?;
-        }
-        self.devtools.tab(&id).await
+        let connection = if let Ok(connection) = self.devtools.tab(&tab.id).await {
+            connection
+        } else {
+            let browser = self
+                .devtools
+                .browser()
+                .await
+                .context("could not reach the TV browser; restart Iris")?;
+            if !tabs(&browser).await?.contains(&tab.id) {
+                tab.id = create_tab(&browser, &self.home_url).await?;
+            }
+            self.devtools.tab(&tab.id).await?
+        };
+        tab.connection = Some(connection.clone());
+        Ok(connection)
     }
 }
 
 /// With `as_user`, the page counts this as the user's own action from then on, so it may also ask
 /// them to confirm before they leave it.
 async fn evaluate<T: DeserializeOwned>(
-    tab: &mut Connection,
+    tab: &Connection,
     expression: &str,
     as_user: bool,
 ) -> Result<T> {
@@ -291,7 +312,7 @@ fn previous_entry(history: &NavigationHistory, home_url: &str) -> Option<i64> {
     Some(history.entries.get(previous)?.id)
 }
 
-async fn create_tab(browser: &mut Connection, url: &str) -> Result<TargetId> {
+async fn create_tab(browser: &Connection, url: &str) -> Result<TargetId> {
     let params = json!({ "url": url, "newWindow": true, "background": true });
     let created: CreatedTarget = browser.call("Target.createTarget", params).await?;
     // Opera GX adds its own pinned tab to new windows and selects that instead. A failure here
@@ -303,7 +324,7 @@ async fn create_tab(browser: &mut Connection, url: &str) -> Result<TargetId> {
     Ok(created.target_id)
 }
 
-async fn tabs(browser: &mut Connection) -> Result<Vec<TargetId>> {
+async fn tabs(browser: &Connection) -> Result<Vec<TargetId>> {
     let targets: Targets = browser.call("Target.getTargets", json!({})).await?;
     Ok(targets
         .target_infos

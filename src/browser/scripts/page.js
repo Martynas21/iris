@@ -90,6 +90,61 @@
   };
   const clamp = (value, max) => Math.min(Math.max(value, 0), max);
 
+  // Where a card's share of its row begins and ends, as heights on the screen. The cards of a row share
+  // its height, so going through them one by one moves down the page evenly.
+  const shareOf = (card, cards) => {
+    const middleOf = (element) => {
+      const { top, height } = element.getBoundingClientRect();
+      return top + height / 2;
+    };
+    const height = card.getBoundingClientRect().height;
+    const middle = middleOf(card);
+    const isBeside = (other) => other && Math.abs(middleOf(other) - middle) < height / 2;
+    const index = cards.indexOf(card);
+    let first = index;
+    let last = index;
+    if (index >= 0) {
+      while (isBeside(cards[first - 1])) first--;
+      while (isBeside(cards[last + 1])) last++;
+    }
+    const above = index >= 0 && cards[first - 1] ? middle - middleOf(cards[first - 1]) : 0;
+    const below = index >= 0 && cards[last + 1] ? middleOf(cards[last + 1]) - middle : 0;
+    // Rows meet halfway. The first and the last row have a neighbour on one side only.
+    const up = above > 0 ? above : below > 0 ? below : height;
+    const down = below > 0 ? below : above > 0 ? above : height;
+    const top = middle - up / 2;
+    const share = (up + down) / 2 / (last - first + 1);
+    return { start: top + (index - first) * share, end: top + (index - first + 1) * share };
+  };
+
+  // Moves part of the way on every frame. A new target only changes where that leads.
+  const glideTo = (area, target) => {
+    const PACE = 120;
+    const top = clamp(target, area.scrollHeight - area.clientHeight);
+    if (window.irisGlide?.area === area) {
+      window.irisGlide.top = top;
+      return;
+    }
+    const glide = { area, top, at: area.scrollTop };
+    window.irisGlide = glide;
+    let last = performance.now();
+    const step = (now) => {
+      if (window.irisGlide !== glide) return;
+      // A page that was stuck carries on from there, instead of jumping.
+      const passed = clamp(now - last, 50);
+      last = now;
+      glide.at += (glide.top - glide.at) * (1 - Math.exp(-passed / PACE));
+      const isThere = Math.abs(glide.top - glide.at) < 0.5;
+      if (isThere) {
+        glide.at = glide.top;
+        window.irisGlide = undefined;
+      }
+      area.scrollTo({ top: glide.at, behavior: "instant" });
+      if (!isThere) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+
   const actions = {
     read() {
       const watching = isWatching();
@@ -151,10 +206,16 @@
       return { done: "opened" };
     },
     scroll_to() {
-      const target = site?.find(argument, clickOn);
-      if (target instanceof Element && !isWatching()) {
-        target.scrollIntoView({ block: "center", behavior: "smooth" });
-      }
+      const [card, next] = [argument.card, argument.next].map((id) => id && site?.find(id, clickOn));
+      if (!(card instanceof Element) || isWatching()) return { done: "done" };
+      const cards = site.known();
+      const { start, end } = shareOf(card, cards);
+      const to = next instanceof Element ? shareOf(next, cards).start : end;
+      const area = screen().areaAround(card);
+      if (!area) return { done: "done" };
+      const isPage = area === document.scrollingElement;
+      const middle = isPage ? innerHeight / 2 : area.getBoundingClientRect().top + area.clientTop + area.clientHeight / 2;
+      glideTo(area, area.scrollTop + start + (to - start) * argument.progress - middle);
       return { done: "done" };
     },
     point() {
@@ -164,7 +225,10 @@
       return { move_to: pointer() };
     },
     tap: () => ({ click: pointer() }),
-    wheel: () => ({ wheel: { ...pointer(), by: argument * innerHeight } }),
+    wheel() {
+      window.irisGlide = undefined;
+      return { wheel: { ...pointer(), by: argument * innerHeight } };
+    },
   };
   return actions[action]();
 }

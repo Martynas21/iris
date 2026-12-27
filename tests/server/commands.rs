@@ -57,13 +57,15 @@ async fn opening_a_tile_closes_the_home_page_first() {
     let (iris, browser) = iris_with_tv().await;
     let open = json!({ "command": "open", "tile": "<B>films</B>" });
     assert_eq!(iris.command(open).await, Ok(json!("opened")));
-    let mut calls = browser.take_calls();
-    calls.retain(|(method, _)| method != "Target.getTargets");
-    let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
-    assert_eq!(methods, ["Runtime.evaluate", "Page.navigate"]);
-    let script = calls[0].1["expression"].as_str().unwrap();
+    let calls = browser.take_calls();
+    let position = |wanted: &str| calls.iter().position(|(method, _)| method == wanted);
+    let script = calls[position("Runtime.evaluate").unwrap()].1["expression"].as_str();
+    let script = script.unwrap();
     assert!(script.contains("closeIris()") && script.contains(HOME_URL));
-    assert_eq!(calls[1].1["url"], TILE_URL);
+    // The app is only shown once it's there.
+    assert!(position("Runtime.evaluate") < position("Page.navigate"));
+    assert!(position("Page.navigate") < position("Target.activateTarget"));
+    assert_eq!(calls[position("Page.navigate").unwrap()].1["url"], TILE_URL);
 }
 
 #[tokio::test]
@@ -572,8 +574,8 @@ async fn resuming_a_video_fills_the_screen_without_waiting_for_a_phone_to_look()
 #[tokio::test]
 async fn failures_are_explained() {
     let (iris, browser) = iris_with_tv().await;
-    let open = json!({ "command": "open", "tile": "Music" });
-    assert_eq!(iris.command(open).await, Err("no tile named Music".into()));
+    let open = json!({ "command": "open", "tile": "Games" });
+    assert_eq!(iris.command(open).await, Err("no tile named Games".into()));
 
     browser.answer("Page.navigate", json!({ "errorText": "net::ERR_FAILED" }));
     let open = json!({ "command": "open", "tile": "<b>Films</b>" });
@@ -712,15 +714,18 @@ async fn back_inside_a_new_tab_goes_back_a_page() {
 }
 
 #[tokio::test]
-async fn home_and_open_close_the_extra_tabs() {
-    for command in [
-        json!({ "command": "home" }),
-        json!({ "command": "open", "tile": "<b>Films</b>" }),
+async fn home_and_open_close_the_tabs_that_the_home_tab_opened() {
+    for (command, left) in [
+        (json!({ "command": "home" }), vec!["tab-1"]),
+        (
+            json!({ "command": "open", "tile": "<b>Films</b>" }),
+            vec!["tab-1", "tab-3"],
+        ),
     ] {
         let (iris, browser) = iris_with_new_tab().await;
         assert_eq!(iris.command(command).await, Ok(json!("opened")));
-        assert_eq!(browser.tabs(), ["tab-1"]);
-        assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+        assert_eq!(browser.tabs(), left);
+        assert_eq!(tab_on_tv(&iris, &browser).await, *left.last().unwrap());
     }
 }
 
@@ -876,4 +881,188 @@ async fn of_several_new_tabs_the_one_on_the_same_site_stays() {
     browser.set_url(&listing, "https://m.cars.example/car");
     iris.get(MAC, LOCALHOST, "/api/page").await;
     assert_eq!(browser.tabs(), ["tab-1".to_owned(), listing]);
+}
+
+async fn open(iris: &Iris, tile: &str) -> Result<Value, String> {
+    iris.command(json!({ "command": "open", "tile": tile }))
+        .await
+}
+
+async fn go(iris: &Iris, command: &str) {
+    iris.command(json!({ "command": command })).await.unwrap();
+}
+
+/// Iris with an app open in `tab-2`, in front of the home page in `tab-1`.
+async fn iris_with_app() -> (Iris, FakeBrowser) {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("reopenIris", json!(true));
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    browser.answer("read", page(false));
+    assert_eq!(open(&iris, "<b>Films</b>").await, Ok(json!("opened")));
+    (iris, browser)
+}
+
+/// The tabs that were brought forward since the last look, in order.
+fn activated(browser: &FakeBrowser) -> Vec<Value> {
+    let calls = browser.take("Target.activateTarget").into_iter();
+    calls.map(|mut params| params["targetId"].take()).collect()
+}
+
+#[tokio::test]
+async fn an_app_keeps_its_tab() {
+    let (iris, browser) = iris_with_app().await;
+    assert_eq!(activated(&browser), ["tab-2"]);
+    go(&iris, "home").await;
+    assert_eq!(activated(&browser), ["tab-1"]);
+    assert_eq!(open(&iris, "<b>Films</b>").await, Ok(json!("opened")));
+    assert!(!browser.calls_to("tab-1").contains(&"closeIris".to_owned()));
+    let calls = browser.take_calls();
+    let has = |wanted: &str| calls.iter().any(|(method, _)| method == wanted);
+    assert!(!has("Page.navigate") && !has("Target.createTarget"));
+    assert_eq!(browser.tabs(), ["tab-1", "tab-2"]);
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-2");
+}
+
+#[tokio::test]
+async fn leaving_an_app_silences_it_until_it_is_shown_again() {
+    let (iris, browser) = iris_with_app().await;
+    browser.take_calls();
+    go(&iris, "home").await;
+    let quieted = |tab: &str| -> Vec<String> {
+        let calls = browser.calls_to(tab).into_iter();
+        calls.filter(|name| name.ends_with("quiet")).collect()
+    };
+    assert_eq!(quieted("tab-2"), ["quiet"]);
+    assert_eq!(quieted("tab-1"), ["unquiet"]);
+    let calls = browser.take_calls();
+    let is_quieting = |(_, params): &Call| {
+        let script = params["expression"].as_str().unwrap_or_default();
+        script.contains("irisQuiet") && script.ends_with("(true)")
+    };
+    let is_activating = |(method, _): &Call| method == "Target.activateTarget";
+    let quiet = calls.iter().position(is_quieting).unwrap();
+    assert!(quiet < calls.iter().position(is_activating).unwrap());
+    // Pages that it goes on to load are silent as well.
+    let is_lasting = |(method, _): &Call| method == "Page.addScriptToEvaluateOnNewDocument";
+    assert!(calls.iter().any(is_lasting));
+
+    open(&iris, "<b>Films</b>").await.unwrap();
+    assert_eq!(quieted("tab-2"), ["unquiet"]);
+    assert_eq!(quieted("tab-1"), ["quiet"]);
+}
+
+#[tokio::test]
+async fn each_app_has_its_own_tab() {
+    let (iris, browser) = iris_with_app().await;
+    assert_eq!(open(&iris, "Music").await, Ok(json!("opened")));
+    assert_eq!(browser.tabs(), ["tab-1", "tab-2", "tab-3"]);
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-3");
+    open(&iris, "<b>Films</b>").await.unwrap();
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-2");
+}
+
+#[tokio::test]
+async fn an_app_keeps_the_tabs_it_opened() {
+    let (iris, browser) = iris_with_app().await;
+    let listing = browser.open_tab_from("tab-2");
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    go(&iris, "home").await;
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+    open(&iris, "<b>Films</b>").await.unwrap();
+    assert_eq!(tab_on_tv(&iris, &browser).await, listing);
+    assert_eq!(browser.tabs(), ["tab-1", "tab-2", "tab-3"]);
+}
+
+#[tokio::test]
+async fn back_leaves_an_app_at_its_first_page_without_closing_it() {
+    let first = json!({ "id": 2, "url": TILE_URL });
+    let blank = json!({ "id": 1, "url": "about:blank" });
+    for (index, entries) in [(0, json!([first])), (1, json!([blank, first]))] {
+        let (iris, browser) = iris_with_app().await;
+        let history = json!({ "currentIndex": index, "entries": entries });
+        browser.answer("Page.getNavigationHistory", history);
+        let back = iris.command(json!({ "command": "back" })).await;
+        assert_eq!(back, Ok(json!("done")));
+        assert!(browser.take("Page.navigateToHistoryEntry").is_empty());
+        assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+        assert_eq!(browser.tabs(), ["tab-1", "tab-2"]);
+    }
+}
+
+#[tokio::test]
+async fn a_popup_from_a_hidden_app_is_closed() {
+    let (iris, browser) = iris_with_app().await;
+    go(&iris, "home").await;
+    browser.open_tab_from("tab-2");
+    browser.take_calls();
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(browser.tabs(), ["tab-1", "tab-2"]);
+    assert_eq!(activated(&browser), ["tab-1"]);
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+}
+
+#[tokio::test]
+async fn an_app_that_does_not_answer_is_loaded_again() {
+    let (iris, browser) = iris_with_app().await;
+    go(&iris, "home").await;
+    browser.take_calls();
+    browser.answer_late_from("tab-2", "ping", json!(true), Duration::from_mins(1));
+    assert_eq!(open(&iris, "<b>Films</b>").await, Ok(json!("opened")));
+    assert_eq!(loaded(&browser), [TILE_URL]);
+    assert_eq!(browser.tabs(), ["tab-1", "tab-3"]);
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-3");
+}
+
+#[tokio::test]
+async fn leaving_a_stuck_app_does_not_wait_for_it() {
+    let (iris, browser) = iris_with_app().await;
+    browser.answer_late_from("tab-2", "quiet", json!(null), Duration::from_mins(1));
+    let home = iris.command(json!({ "command": "home" }));
+    let status = timeout(Duration::from_secs(1), home).await.unwrap();
+    assert_eq!(status, Ok(json!("opened")));
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+}
+
+#[tokio::test]
+async fn an_app_that_failed_to_load_is_loaded_again() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    browser.answer("Page.navigate", json!({ "errorText": "net::ERR_FAILED" }));
+    assert!(open(&iris, "Music").await.is_err());
+    // The home page had closed for the app.
+    let calls = browser.calls_to("tab-1");
+    let is_script = |name: &&String| name.ends_with("Iris");
+    assert_eq!(calls.iter().rfind(is_script).unwrap(), "reopenIris");
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+
+    browser.answer("Page.navigate", json!({}));
+    assert_eq!(open(&iris, "Music").await, Ok(json!("opened")));
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-2");
+    assert_eq!(browser.tabs(), ["tab-1", "tab-2"]);
+}
+
+#[tokio::test]
+async fn home_wins_over_an_app_that_is_still_loading() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("reopenIris", json!(true));
+    browser.answer_late("Page.navigate", json!({}), Duration::from_millis(300));
+    let (opened, ()) = tokio::join!(open(&iris, "Music"), async {
+        sleep(Duration::from_millis(100)).await;
+        go(&iris, "home").await;
+    });
+    assert_eq!(opened, Ok(json!("done")));
+    assert!(activated(&browser).is_empty());
+
+    // It has loaded in the meantime.
+    assert_eq!(open(&iris, "Music").await, Ok(json!("opened")));
+    assert!(loaded(&browser).is_empty());
+}
+
+#[tokio::test]
+async fn an_app_whose_tab_was_closed_leads_to_the_home_page() {
+    let (iris, browser) = iris_with_app().await;
+    browser.close_tab("tab-2").await;
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+    open(&iris, "<b>Films</b>").await.unwrap();
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-3");
 }

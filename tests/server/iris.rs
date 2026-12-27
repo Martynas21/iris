@@ -35,7 +35,7 @@ pub const HOME_URL: &str = "http://127.0.0.1:7777/tv";
 
 pub type Headers<'a> = &'a [(HeaderName, &'a str)];
 
-/// Iris with one tile, and no TV unless it's given one.
+/// Iris with two tiles, and no TV unless it's given one.
 pub struct Iris {
     pub state: Arc<AppState>,
     _folder: TempDir,
@@ -55,6 +55,9 @@ impl Iris {
             [[tiles]]
             name = "<b>Films</b>"
             url = "https://example.com/"
+            [[tiles]]
+            name = "Music"
+            url = "https://music.example/"
             "#,
         ))
         .unwrap();

@@ -110,7 +110,7 @@ async fn carry_out(state: &AppState, command: TvCommand) -> Result<Outcome> {
             let Some(tile) = state.config.tile(&tile) else {
                 return Err(Error::NoTile(tile));
             };
-            return Ok(session.open(tile.url.as_str()).await?.into());
+            return Ok(session.open(tile).await?.into());
         }
         TvCommand::ShowPairing => {
             // The home page always has the code on it.

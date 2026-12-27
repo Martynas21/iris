@@ -247,7 +247,16 @@ pub struct ProcessInfo {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Navigated {
-    pub error_text: Option<String>,
+    error_text: Option<String>,
+}
+
+impl Navigated {
+    pub fn check(self, url: &str) -> Result<()> {
+        match self.error_text {
+            Some(error) => bail!("could not open {url}: {error}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The result of `Page.getNavigationHistory`.

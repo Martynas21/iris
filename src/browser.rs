@@ -5,6 +5,7 @@ mod devtools;
 mod glide;
 mod script;
 mod session;
+mod tabs;
 
 pub use audio::VolumeChange;
 pub use devtools::DevTools;

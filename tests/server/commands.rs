@@ -495,6 +495,76 @@ async fn new_pages_fill_the_screen_until_it_is_left() {
     assert_eq!(fullscreen_steps(&browser), ["restore"]);
 }
 
+fn page_with_video(video: &str, paused: bool) -> Value {
+    let mut page = page(false);
+    page["url"] = format!("https://example.com/{video}").into();
+    page["player"] = json!({
+        "title": video,
+        "subtitle": "",
+        "image": "",
+        "position": 0.0,
+        "duration": 60.0,
+        "paused": paused,
+        "seekable": true,
+        "level": 50,
+        "muted": false,
+        "actions": [],
+        "menus": [],
+    });
+    page
+}
+
+#[tokio::test]
+async fn a_video_fills_the_screen_whenever_it_starts() {
+    let (iris, browser) = iris_with_tv().await;
+    let look = async |shown: Value| {
+        browser.answer("read", shown);
+        browser.take_calls();
+        iris.get(MAC, LOCALHOST, "/api/page").await;
+        fullscreen_steps(&browser)
+    };
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    assert!(look(page_with_video("a", true)).await.is_empty());
+    assert_eq!(look(page_with_video("a", false)).await, ["fill"]);
+
+    // Someone who leaves full screen during a video isn't put back into it.
+    browser.answer("fullscreen", json!({ "done": "windowed" }));
+    let toggle = json!({ "command": "fullscreen" });
+    assert_eq!(iris.command(toggle).await, Ok(json!("windowed")));
+    assert!(look(page_with_video("a", false)).await.is_empty());
+    assert!(look(page_with_video("a", false)).await.is_empty());
+
+    // Another video, or the same one after a pause, is a new start.
+    browser.answer("fullscreen", json!({ "done": "refused" }));
+    assert_eq!(
+        look(page_with_video("b", false)).await[..2],
+        ["fill", "to front"]
+    );
+    assert!(look(page_with_video("b", false)).await.is_empty());
+    look(page_with_video("b", true)).await;
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    assert_eq!(look(page_with_video("b", false)).await, ["fill"]);
+}
+
+#[tokio::test]
+async fn resuming_a_video_fills_the_screen_without_waiting_for_a_phone_to_look() {
+    let (iris, browser) = iris_with_tv().await;
+    let press = json!({ "command": "play_pause" });
+    browser.answer("fullscreen", json!({ "done": "fullscreen" }));
+    browser.take_calls();
+    browser.answer("toggle", json!({ "done": "paused" }));
+    assert_eq!(iris.command(press.clone()).await, Ok(json!("paused")));
+    assert!(fullscreen_steps(&browser).is_empty());
+
+    browser.answer("toggle", json!({ "done": "playing" }));
+    assert_eq!(iris.command(press.clone()).await, Ok(json!("playing")));
+    assert_eq!(fullscreen_steps(&browser), ["fill"]);
+
+    // The video plays even if it can't fill the screen.
+    browser.fail("fullscreen", "no");
+    assert_eq!(iris.command(press).await, Ok(json!("playing")));
+}
+
 #[tokio::test]
 async fn failures_are_explained() {
     let (iris, browser) = iris_with_tv().await;

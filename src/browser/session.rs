@@ -31,8 +31,8 @@ use crate::{
 /// How long the home page's scripts get. Its closing animation takes 900 ms.
 const HOME_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// How long a tap waits for the page to fill the screen, if that's what it was for.
-const TAP_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a tap or a resumed video waits for the page to fill the screen.
+const FILL_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]
 struct Tab {
@@ -52,8 +52,33 @@ pub struct Session {
     navigations: AtomicU64,
     /// The volume last set from a phone, to carry over to other pages.
     audio: Mutex<Option<Audio>>,
+    fullscreen: Mutex<Fullscreen>,
+}
+
+#[derive(Debug, Default)]
+struct Fullscreen {
     /// Whether pages should fill the screen. Loading another page ends that, so it's done again.
-    fullscreen: Mutex<bool>,
+    wanted: bool,
+    /// The address of the page whose video was last seen playing, until it's seen paused or gone.
+    playing: Option<String>,
+    /// Whether a phone has just decided this for the current video, so it doesn't count as starting.
+    decided: bool,
+}
+
+impl Fullscreen {
+    /// Whether the page's video has started or resumed since the last look.
+    fn has_started(&self, page: &Page) -> bool {
+        !self.decided && is_playing(page) && self.playing.as_ref() != Some(&page.url)
+    }
+
+    fn note(&mut self, page: &Page) {
+        self.playing = is_playing(page).then(|| page.url.clone());
+        self.decided = false;
+    }
+}
+
+fn is_playing(page: &Page) -> bool {
+    page.player.as_ref().is_some_and(|player| !player.paused)
 }
 
 impl Session {
@@ -108,7 +133,7 @@ impl Session {
             glide: Glide::default(),
             navigations: AtomicU64::new(0),
             audio: Mutex::new(None),
-            fullscreen: Mutex::new(false),
+            fullscreen: Mutex::new(Fullscreen::default()),
         })
     }
 
@@ -169,24 +194,37 @@ impl Session {
         let mut page: Page = self.run_action(&PageAction::Read(remembered)).await?;
         page.home = page.url == self.home_url;
         // If it's changing right now, there's nothing to correct.
-        if let Ok(mut wanted) = self.fullscreen.try_lock() {
-            if page.fullscreen {
-                *wanted = true;
-            } else if *wanted {
+        if let Ok(mut fullscreen) = self.fullscreen.try_lock() {
+            let change = if page.fullscreen {
+                fullscreen.wanted = true;
+                None
+            } else if fullscreen.has_started(&page) {
+                Some(FullscreenChange::Fill)
+            } else {
+                fullscreen.wanted.then_some(FullscreenChange::Restore)
+            };
+            if let Some(change) = change {
                 // A page that's still loading can fail to answer, and gets another chance later.
-                if let Ok(status) = self.change_fullscreen(FullscreenChange::Restore).await {
-                    *wanted = status == Status::Fullscreen;
-                    page.fullscreen = *wanted;
-                }
+                let Ok(status) = self.change_fullscreen(change).await else {
+                    return Ok(page);
+                };
+                fullscreen.wanted = status == Status::Fullscreen;
+                page.fullscreen = fullscreen.wanted;
             }
+            fullscreen.note(&page);
         }
         Ok(page)
     }
 
     pub async fn toggle_fullscreen(&self) -> Result<Status> {
-        let mut wanted = self.fullscreen.lock().await;
-        let status = self.change_fullscreen(FullscreenChange::Toggle).await?;
-        *wanted = status == Status::Fullscreen;
+        self.decide_fullscreen(FullscreenChange::Toggle).await
+    }
+
+    async fn decide_fullscreen(&self, change: FullscreenChange) -> Result<Status> {
+        let mut fullscreen = self.fullscreen.lock().await;
+        let status = self.change_fullscreen(change).await?;
+        fullscreen.wanted = status == Status::Fullscreen;
+        fullscreen.decided = true;
         Ok(status)
     }
 
@@ -232,7 +270,14 @@ impl Session {
     pub async fn act(&self, action: &PageAction) -> Result<Status> {
         let navigation = self.navigations.load(Ordering::Relaxed);
         match self.run_action(action).await? {
-            Reaction::Done(status) => return Ok(status),
+            Reaction::Done(status) => {
+                if *action == PageAction::Toggle && status == Status::Playing {
+                    // The video plays even if it can't fill the screen.
+                    let fill = self.decide_fullscreen(FullscreenChange::Fill);
+                    let _ = timeout(FILL_TIMEOUT, fill).await;
+                }
+                return Ok(status);
+            }
             Reaction::Navigate(url) => {
                 self.glide.stop();
                 // Not if another page has been asked for while the script ran.
@@ -265,7 +310,7 @@ impl Session {
                 if *action == PageAction::Tap {
                     // The tap itself has worked, even if it led to a page that can't answer yet.
                     let retry = self.change_fullscreen(FullscreenChange::Retry);
-                    let _ = timeout(TAP_TIMEOUT, retry).await;
+                    let _ = timeout(FILL_TIMEOUT, retry).await;
                 }
             }
             Reaction::Wheel { x, y, by } => {

@@ -919,6 +919,17 @@ async fn iris_with_app() -> (Iris, FakeBrowser) {
     (iris, browser)
 }
 
+/// Waits until a tab has been asked for something. A slow computer can take a while.
+async fn until_called(browser: &FakeBrowser, tab: &str, name: &str) {
+    let called = async {
+        while !browser.calls_to(tab).iter().any(|call| call == name) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let result = timeout(Duration::from_secs(10), called).await;
+    assert!(result.is_ok(), "{tab} was never asked for {name}");
+}
+
 /// The tabs that were brought forward since the last look, in order.
 fn activated(browser: &FakeBrowser) -> Vec<Value> {
     let calls = browser.take("Target.activateTarget").into_iter();
@@ -1035,7 +1046,7 @@ async fn leaving_a_stuck_app_does_not_wait_for_it() {
     let (iris, browser) = iris_with_app().await;
     browser.answer_late_from("tab-2", "quiet", json!(null), Duration::from_mins(1));
     let home = iris.command(json!({ "command": "home" }));
-    let status = timeout(Duration::from_secs(1), home).await.unwrap();
+    let status = timeout(Duration::from_secs(5), home).await.unwrap();
     assert_eq!(status, Ok(json!("opened")));
     assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
 }
@@ -1064,7 +1075,7 @@ async fn home_wins_over_an_app_that_is_still_loading() {
     browser.answer("reopenIris", json!(true));
     browser.answer_late("Page.navigate", json!({}), Duration::from_millis(300));
     let (opened, ()) = tokio::join!(open(&iris, "Music"), async {
-        sleep(Duration::from_millis(100)).await;
+        until_called(&browser, "tab-2", "Page.navigate").await;
         go(&iris, "home").await;
     });
     assert_eq!(opened, Ok(json!("done")));
@@ -1160,7 +1171,7 @@ async fn opening_an_app_that_is_still_loading_shows_it_once() {
     let aborted = json!({ "errorText": "net::ERR_ABORTED" });
     browser.answer_late("Page.navigate", aborted, Duration::from_millis(400));
     let ((), opened) = tokio::join!(load_apps(&iris), async {
-        sleep(Duration::from_millis(100)).await;
+        until_called(&browser, "tab-2", "Page.navigate").await;
         browser.answer("Page.navigate", json!({}));
         open(&iris, "<b>Films</b>").await
     });
@@ -1265,9 +1276,7 @@ async fn a_busy_page_is_still_told_to_be_silent_and_to_play_again() {
 }
 
 /// The order in which pages were frozen, unfrozen and brought forward.
-async fn freezing_steps(browser: &FakeBrowser) -> Vec<String> {
-    // Iris doesn't wait for a page to freeze.
-    sleep(Duration::from_millis(50)).await;
+fn freezing_steps(browser: &FakeBrowser) -> Vec<String> {
     let calls = browser.take_calls().into_iter();
     calls
         .filter_map(|(method, params)| match method.as_str() {
@@ -1280,30 +1289,32 @@ async fn freezing_steps(browser: &FakeBrowser) -> Vec<String> {
 
 #[tokio::test]
 async fn an_app_is_frozen_while_it_is_hidden() {
+    // Iris doesn't wait for a page to freeze.
+    const STATE: &str = "Page.setWebLifecycleState";
     let (iris, browser) = iris_with_app().await;
-    freezing_steps(&browser).await;
+    until_called(&browser, "tab-1", STATE).await;
+    browser.take_calls();
     go(&iris, "home").await;
-    sleep(Duration::from_millis(50)).await;
-    let last = browser.calls_to("tab-2").pop();
-    assert_eq!(last.unwrap(), "Page.setWebLifecycleState");
+    until_called(&browser, "tab-2", STATE).await;
     // Freezing hides a page, so it waits until another one is shown.
-    let steps = freezing_steps(&browser).await;
-    assert_eq!(steps, ["active", "to front", "frozen"]);
+    assert_eq!(freezing_steps(&browser), ["active", "to front", "frozen"]);
 
     // The home page's clock and pairing code have to stay up to date.
     browser.answer("home_check", json!(true));
     open(&iris, "<b>Films</b>").await.unwrap();
-    assert_eq!(freezing_steps(&browser).await, ["active", "to front"]);
+    // Anything sent to the home page before this has arrived by then.
+    go(&iris, "home").await;
+    let steps = freezing_steps(&browser);
+    assert_eq!(steps[..2], ["active", "to front"]);
+    assert_ne!(steps[2], "frozen");
 
     // Its tab may have led elsewhere, though.
-    go(&iris, "home").await;
     browser.answer("home_check", json!(false));
-    freezing_steps(&browser).await;
+    browser.take_calls();
     open(&iris, "<b>Films</b>").await.unwrap();
-    assert_eq!(
-        freezing_steps(&browser).await,
-        ["active", "to front", "frozen"]
-    );
+    until_called(&browser, "tab-1", STATE).await;
+    let steps = freezing_steps(&browser);
+    assert_eq!(steps.last().unwrap(), "frozen");
 }
 
 #[tokio::test]

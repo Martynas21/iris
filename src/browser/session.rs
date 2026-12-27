@@ -17,7 +17,7 @@ use super::{
     audio::{Audio, VolumeChange},
     devtools::{
         Connection, CreatedTarget, DevTools, Evaluated, Navigated, NavigationHistory, Processes,
-        TargetId, Targets,
+        TargetId, TargetInfo, Targets,
     },
     glide::Glide,
     script::{FullscreenChange, PageAction, Reaction},
@@ -41,12 +41,23 @@ struct Tab {
     connection: Option<Connection>,
 }
 
+impl Tab {
+    fn new(id: TargetId) -> Self {
+        Self {
+            id,
+            connection: None,
+        }
+    }
+}
+
 /// The browser tab that's shown on the TV.
 #[derive(Debug)]
 pub struct Session {
     devtools: DevTools,
     home_url: String,
-    tab: Mutex<Tab>,
+    /// Iris's own tab, and then those that pages opened, each from the one before. The last one is
+    /// on the TV. There's always at least one.
+    tabs: Mutex<Vec<Tab>>,
     glide: Glide,
     /// How many times a page has been asked for, so that a waiting `open` can tell it's out of date.
     navigations: AtomicU64,
@@ -115,21 +126,14 @@ impl Session {
         let browser = devtools.browser().await?;
         let tab = create_tab(&browser, &home_url).await?;
         for restored in tabs(&browser).await? {
-            if restored == tab {
-                continue;
-            }
-            let params = json!({ "targetId": restored });
-            if let Err(error) = browser.run("Target.closeTarget", params).await {
-                eprintln!("could not close a restored tab: {error:#}");
+            if restored.target_id != tab {
+                close_tab(&browser, &restored.target_id).await;
             }
         }
         Ok(Self {
             devtools,
             home_url,
-            tab: Mutex::new(Tab {
-                id: tab,
-                connection: None,
-            }),
+            tabs: Mutex::new(vec![Tab::new(tab)]),
             glide: Glide::default(),
             navigations: AtomicU64::new(0),
             audio: Mutex::new(None),
@@ -140,6 +144,7 @@ impl Session {
     /// Opens an app. The home page first plays its closing animation.
     pub async fn open(&self, url: &str) -> Result<Status> {
         let navigation = self.start_navigation();
+        self.close_new_tabs().await?;
         // The app opens even if the animation fails.
         let _ = self.run_on_home("closeIris()").await;
         self.load(url, navigation).await
@@ -148,6 +153,7 @@ impl Session {
     /// Shows the home page. One that's already there isn't reloaded, so its picture carries on.
     pub async fn home(&self) -> Result<Status> {
         let navigation = self.start_navigation();
+        self.close_new_tabs().await?;
         self.connect()
             .await?
             .run("Page.stopLoading", json!({}))
@@ -168,7 +174,7 @@ impl Session {
         if let Some(entry) = previous_entry(&history, &self.home_url) {
             let params = json!({ "entryId": entry });
             tab.run("Page.navigateToHistoryEntry", params).await?;
-        } else {
+        } else if !self.close_newest_tab().await? {
             // An app may have been about to open, leaving the home page closing.
             self.reopen_home().await;
         }
@@ -190,6 +196,8 @@ impl Session {
 
     /// Describes the page for the phones. Also restores the remembered volume on a new page.
     pub async fn read_page(&self) -> Result<Page> {
+        // If the browser can't be reached, reading the page fails too, and says why.
+        let _ = self.follow_new_tab().await;
         let remembered = *self.audio.lock().await;
         let mut page: Page = self.run_action(&PageAction::Read(remembered)).await?;
         page.home = page.url == self.home_url;
@@ -252,7 +260,10 @@ impl Session {
     }
 
     async fn bring_to_front(&self) -> Result<()> {
-        let id = self.tab.lock().await.id.clone();
+        let id = {
+            let tabs = self.tabs.lock().await;
+            tabs.last().context("there is no tab")?.id.clone()
+        };
         let browser = self.devtools.browser().await?;
         let params = json!({ "targetId": id });
         browser.run("Target.activateTarget", params).await?;
@@ -268,6 +279,15 @@ impl Session {
 
     /// Has the page do something, and does what the page leaves to Iris.
     pub async fn act(&self, action: &PageAction) -> Result<Status> {
+        let status = self.carry_out(action).await?;
+        if matches!(action, PageAction::Tap | PageAction::Select(_)) {
+            // One that's missed now is found when the page is next read.
+            let _ = self.follow_new_tab().await;
+        }
+        Ok(status)
+    }
+
+    async fn carry_out(&self, action: &PageAction) -> Result<Status> {
         let navigation = self.navigations.load(Ordering::Relaxed);
         match self.run_action(action).await? {
             Reaction::Done(status) => {
@@ -372,10 +392,65 @@ impl Session {
         evaluate(&tab, &action.to_string(), action.needs_user()).await
     }
 
-    /// Connects to the TV's tab, or to a new one if it was closed.
+    /// Moves on to a tab that was opened by the one on the TV.
+    async fn follow_new_tab(&self) -> Result<()> {
+        // Held throughout, so that no tab is followed twice.
+        let mut open = self.tabs.lock().await;
+        let browser = self.devtools.browser().await?;
+        let current = open.last().map(|tab| tab.id.clone());
+        let mut new = tabs(&browser)
+            .await?
+            .into_iter()
+            .filter(|tab| tab.opener_id.is_some() && tab.opener_id == current);
+        let Some(followed) = new.next() else {
+            return Ok(());
+        };
+        self.glide.stop();
+        open.push(Tab::new(followed.target_id));
+        // Otherwise, going back would lead to these, which are mostly adverts.
+        for other in new {
+            close_tab(&browser, &other.target_id).await;
+        }
+        Ok(())
+    }
+
+    /// Returns to the tab that opened the one on the TV. False if that's Iris's own.
+    async fn close_newest_tab(&self) -> Result<bool> {
+        let mut open = self.tabs.lock().await;
+        if open.len() < 2 {
+            return Ok(false);
+        }
+        self.close_newest_tabs(&mut open, 1).await?;
+        Ok(true)
+    }
+
+    /// Leaves only Iris's own tab.
+    async fn close_new_tabs(&self) -> Result<()> {
+        let mut open = self.tabs.lock().await;
+        let count = open.len() - 1;
+        if count > 0 {
+            self.close_newest_tabs(&mut open, count).await?;
+        }
+        Ok(())
+    }
+
+    /// Closes this many of the newest tabs, and shows the one before them.
+    async fn close_newest_tabs(&self, open: &mut Vec<Tab>, count: usize) -> Result<()> {
+        let browser = self.devtools.browser().await?;
+        for tab in open.drain(open.len() - count..) {
+            close_tab(&browser, &tab.id).await;
+        }
+        if let Some(tab) = open.last() {
+            activate_tab(&browser, &tab.id).await;
+        }
+        Ok(())
+    }
+
+    /// Connects to the tab on the TV. If it was closed, that's the one that opened it, or a new one.
     async fn connect(&self) -> Result<Connection> {
         // Held until there's a connection, so that only one tab is opened.
-        let mut tab = self.tab.lock().await;
+        let mut open = self.tabs.lock().await;
+        let tab = open.last_mut().context("there is no tab")?;
         if let Some(connection) = &tab.connection
             && !connection.is_closed()
         {
@@ -389,11 +464,20 @@ impl Session {
                 .browser()
                 .await
                 .context("could not reach the TV browser; restart Iris")?;
-            if !tabs(&browser).await?.contains(&tab.id) {
-                tab.id = create_tab(&browser, &self.home_url).await?;
+            let left = tabs(&browser).await?;
+            let newest = open.last().map(|tab| tab.id.clone());
+            open.retain(|tab| left.iter().any(|other| other.target_id == tab.id));
+            if open.is_empty() {
+                open.push(Tab::new(create_tab(&browser, &self.home_url).await?));
+            } else if open.last().map(|tab| &tab.id) != newest.as_ref()
+                && let Some(tab) = open.last()
+            {
+                activate_tab(&browser, &tab.id).await;
             }
+            let tab = open.last().context("there is no tab")?;
             self.devtools.tab(&tab.id).await?
         };
+        let tab = open.last_mut().context("there is no tab")?;
         tab.connection = Some(connection.clone());
         Ok(connection)
     }
@@ -431,23 +515,31 @@ fn previous_entry(history: &NavigationHistory, home_url: &str) -> Option<i64> {
 async fn create_tab(browser: &Connection, url: &str) -> Result<TargetId> {
     let params = json!({ "url": url, "newWindow": true, "background": true });
     let created: CreatedTarget = browser.call("Target.createTarget", params).await?;
-    // Opera GX adds its own pinned tab to new windows and selects that instead. A failure here
-    // mustn't lose track of the tab, or each attempt would open another.
-    let params = json!({ "targetId": created.target_id });
-    if let Err(error) = browser.run("Target.activateTarget", params).await {
-        eprintln!("could not bring the TV's tab to the front: {error:#}");
-    }
+    // Opera GX adds its own pinned tab to new windows and selects that instead.
+    activate_tab(browser, &created.target_id).await;
     Ok(created.target_id)
 }
 
-async fn tabs(browser: &Connection) -> Result<Vec<TargetId>> {
+/// A failure here mustn't lose track of the tab, or each attempt would open another.
+async fn activate_tab(browser: &Connection, id: &TargetId) {
+    let params = json!({ "targetId": id });
+    if let Err(error) = browser.run("Target.activateTarget", params).await {
+        eprintln!("could not bring the TV's tab to the front: {error:#}");
+    }
+}
+
+async fn close_tab(browser: &Connection, id: &TargetId) {
+    let params = json!({ "targetId": id });
+    if let Err(error) = browser.run("Target.closeTarget", params).await {
+        eprintln!("could not close a tab: {error:#}");
+    }
+}
+
+async fn tabs(browser: &Connection) -> Result<Vec<TargetInfo>> {
     let targets: Targets = browser.call("Target.getTargets", json!({})).await?;
-    Ok(targets
-        .target_infos
-        .into_iter()
-        .filter(|target| target.kind == "page")
-        .map(|target| target.target_id)
-        .collect())
+    let mut tabs = targets.target_infos;
+    tabs.retain(|target| target.kind == "page");
+    Ok(tabs)
 }
 
 #[cfg(test)]

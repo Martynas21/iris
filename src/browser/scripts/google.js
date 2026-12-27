@@ -4,11 +4,10 @@
   pad: true,
 
   search(text) {
-    const address = text.match(/^(https?:\/\/)?(?:[\p{L}\d-]+\.)+\p{L}{2,}(?::\d+)?(?:[/?#]\S*)?$/iu);
-    if (address) {
-      const url = URL.parse(address[1] ? text : `https://${text}`);
-      if (url) return url.href;
-    }
+    const isWhole = /^https?:\/\/\S+$/i.test(text);
+    const isAddress = isWhole || /^(?:[\p{L}\d-]+\.)+\p{L}{2,}(?::\d+)?(?:[/?#]\S*)?$/iu.test(text);
+    const url = isAddress && URL.parse(isWhole ? text : `https://${text}`);
+    if (url) return url.href;
     return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
   },
 

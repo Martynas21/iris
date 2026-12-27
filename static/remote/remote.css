@@ -55,7 +55,9 @@ body:is(.pad, .detail) #scene { display: none; }
 #full svg { width: 1.5rem; }
 #full:active { scale: 0.88; transition-duration: 0s; }
 #full[aria-pressed="false"] .leave, #full[aria-pressed="true"] .enter { display: none; }
-body:is(.pad, .detail, .lost) #full { display: none; }
+body:is(.pad.playing, .detail:not(.pad), .lost) #full { display: none; }
+/* In the corner of the touchpad. */
+.pad #full { top: calc(1.5rem + env(safe-area-inset-top)); right: calc(var(--edge) + 0.25rem); }
 .scrubbing #full { opacity: 0; }
 
 /* The TV's home page: every app is a hill. */
@@ -264,7 +266,7 @@ body:not(.paused) .paused-icon, body.paused .playing-icon { display: none; }
 .pad.playing #touchpad { position: absolute; z-index: 1; inset: 0 0 auto; height: calc(var(--controls) - 1.875rem - env(safe-area-inset-top)); }
 .pad :is(#what, #sky, #times) { visibility: hidden; }
 #touchpad span { display: block; }
-#type-here { position: absolute; z-index: 2; top: calc(2rem + env(safe-area-inset-top)); left: 50%; translate: -50% 0; width: max-content; max-width: calc(100% - 2 * var(--edge) - 1.5rem); min-height: 3rem; padding: 0.5rem 1.5rem; border-radius: 1.5rem; background: var(--glow); color: #06111d; }
+#type-here { position: absolute; z-index: 2; top: calc(2rem + env(safe-area-inset-top)); left: 50%; translate: -50% 0; width: max-content; max-width: calc(100% - 2 * var(--edge) - 7rem); min-height: 3rem; padding: 0.5rem 1.5rem; border-radius: 1.5rem; background: var(--glow); color: #06111d; }
 #type-here:disabled { background: none; color: var(--quiet); }
 body:not(.pad) #type-here { display: none; }
 

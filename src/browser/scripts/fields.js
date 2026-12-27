@@ -40,13 +40,19 @@
     return known.ids.get(element);
   };
 
+  // What's inside a field around which there's a label isn't part of its name.
+  const textOf = (label) => {
+    const copy = label.cloneNode(true);
+    for (const field of copy.querySelectorAll("select, textarea, script, style")) field.remove();
+    return copy.textContent;
+  };
   const labelOf = (element) => {
     const root = element.getRootNode();
     const named = (element.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => root.getElementById?.(id));
     const texts = [
       element.ariaLabel,
       named.map((other) => other?.innerText ?? "").join(" "),
-      [...(element.labels ?? [])].map((label) => label.innerText).join(" "),
+      [...(element.labels ?? [])].map(textOf).join(" "),
       element.placeholder,
       element.title,
       element.getAttribute("name"),

@@ -720,10 +720,11 @@ test("an address is opened, and what only looks like one is searched for", async
     ["http://example.com/", "http://example.com/"],
     ["HTTPS://Example.com", "https://example.com/"],
     ["example.com:8080", "https://example.com:8080/"],
+    ["http://192.168.1.5:8123/lights", "http://192.168.1.5:8123/lights"],
   ]) {
     assert.equal(await searchFor(text), address);
   }
-  for (const text of ["1.9 tdi", "id.3", "golf 1.5", "1.9tdi", "bmw", "a@example.com", "javascript:alert(1)", "file:///etc/passwd", "https://", "e.g. bmw"]) {
+  for (const text of ["1.9 tdi", "id.3", "golf 1.5", "1.9tdi", "bmw", "a@example.com", "javascript:alert(1)", "file:///etc/passwd", "https://", "http://bmw x5", "e.g. bmw"]) {
     assert.equal(await searchFor(text), `https://www.google.com/search?q=${encodeURIComponent(text)}`);
   }
 });
@@ -749,4 +750,9 @@ test("Google and sites without a script are best used with the touchpad", async 
 test("what's on Google can still be listed", async () => {
   await open(`${GOOGLE}search?q=bmw`, `<a href="https://cars.example/">Cars</a>`);
   assert.deepEqual(titles(await settle()), ["Cars"]);
+});
+
+test("a label around a dropdown is read without its options", async () => {
+  await open(OTHER, `<label>Make <select style="position:fixed;left:600px;top:340px;width:100px;height:40px"><option>Any</option></select></label>`);
+  assert.equal((await act("tap")).choose[0].title, "Make");
 });

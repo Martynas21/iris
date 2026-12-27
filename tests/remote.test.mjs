@@ -860,3 +860,16 @@ test("the search says what it searches", async () => {
   await showOnTv({ ...ANY, url: "https://www.netflix.com/other" });
   assert.equal(await placeholder(), "Search Google or enter an address");
 });
+
+test("the TV can go full screen from the touchpad, without a tap on the page", async () => {
+  await open(ANY);
+  const { x, y } = await tab.run(() => {
+    const box = document.querySelector("#full").getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  });
+  await touch("touchStart", [x, y]);
+  await touch("touchEnd");
+  await until(() => only("fullscreen").length);
+  await pause(200);
+  assert.deepEqual(only("tap"), []);
+});

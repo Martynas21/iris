@@ -57,7 +57,8 @@ async fn opening_a_tile_closes_the_home_page_first() {
     let (iris, browser) = iris_with_tv().await;
     let open = json!({ "command": "open", "tile": "<B>films</B>" });
     assert_eq!(iris.command(open).await, Ok(json!("opened")));
-    let calls = browser.take_calls();
+    let mut calls = browser.take_calls();
+    calls.retain(|(method, _)| method != "Target.getTargets");
     let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
     assert_eq!(
         methods,
@@ -414,6 +415,7 @@ async fn phones_can_read_the_page_and_tell_whether_it_is_home() {
             "url": url,
             "fullscreen": false,
             "searchable": false,
+            "pad": false,
             "sections": [],
             "rows": [],
             "details": null,
@@ -424,6 +426,7 @@ async fn phones_can_read_the_page_and_tell_whether_it_is_home() {
         assert_eq!(response.status(), StatusCode::OK);
         let mut expected = page;
         expected["home"] = is_home.into();
+        expected["field"] = Value::Null;
         let read: Value = serde_json::from_str(&text(response).await).unwrap();
         assert_eq!(read, expected);
     }
@@ -449,6 +452,7 @@ fn page(fullscreen: bool) -> Value {
         "url": "https://example.com/",
         "fullscreen": fullscreen,
         "searchable": false,
+        "pad": false,
         "sections": [],
         "rows": [],
         "details": null,
@@ -624,4 +628,268 @@ async fn a_command_finishes_even_if_the_phone_disconnects() {
     assert!(answer.is_err(), "the tap finished too soon to test this");
     sleep(Duration::from_millis(400)).await;
     assert_eq!(browser.take("Input.dispatchMouseEvent").len(), 3);
+}
+
+/// Iris after a tap has opened another tab, `tab-2`.
+async fn iris_with_new_tab() -> (Iris, FakeBrowser) {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("tap", json!({ "click": { "x": 3, "y": 4 } }));
+    browser.answer("fullscreen", json!({ "done": "done" }));
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    browser.open_tab_from("tab-1");
+    let tap = json!({ "command": "tap" });
+    assert_eq!(iris.command(tap).await, Ok(json!("done")));
+    browser.take_calls();
+    (iris, browser)
+}
+
+/// The tab that a command goes to, which is the last one that Iris connected to.
+async fn tab_on_tv(iris: &Iris, browser: &FakeBrowser) -> String {
+    let point = json!({ "command": "point", "x": 0.1, "y": 0.1 });
+    iris.command(point).await.unwrap();
+    browser.last_used_tab()
+}
+
+#[tokio::test]
+async fn a_tab_that_a_tap_opens_is_followed() {
+    let (iris, browser) = iris_with_new_tab().await;
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-2");
+}
+
+#[tokio::test]
+async fn a_tab_that_opens_late_is_followed_when_the_page_is_read() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    browser.answer("read", page(false));
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+    browser.open_tab_from("tab-1");
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-2");
+}
+
+#[tokio::test]
+async fn tabs_from_elsewhere_are_not_followed() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    browser.answer("read", page(false));
+    browser.open_tab_from("restored");
+    browser.open_tab();
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+    assert_eq!(browser.tabs(), ["tab-1", "tab-2", "tab-3"]);
+}
+
+#[tokio::test]
+async fn only_one_of_several_new_tabs_stays() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("point", json!({ "move_to": { "x": 3, "y": 4 } }));
+    browser.answer("read", page(false));
+    browser.open_tab_from("tab-1");
+    browser.open_tab_from("tab-1");
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(browser.tabs(), ["tab-1", "tab-2"]);
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-2");
+}
+
+#[tokio::test]
+async fn back_closes_a_tab_at_its_start_and_returns_to_its_opener() {
+    let (iris, browser) = iris_with_new_tab().await;
+    let entries = json!([{ "id": 7, "url": "https://example.com/car" }]);
+    let start = json!({ "currentIndex": 0, "entries": entries });
+    browser.answer("Page.getNavigationHistory", start);
+    let back = json!({ "command": "back" });
+    assert_eq!(iris.command(back).await, Ok(json!("done")));
+    assert_eq!(browser.tabs(), ["tab-1"]);
+    let calls = browser.take_calls();
+    let activated: Vec<_> = calls
+        .iter()
+        .filter(|(method, _)| method == "Target.activateTarget")
+        .map(|(_, params)| &params["targetId"])
+        .collect();
+    assert_eq!(activated, ["tab-1"]);
+    let left = |(method, _): &Call| method == "Page.navigateToHistoryEntry";
+    assert!(!calls.iter().any(left));
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+}
+
+#[tokio::test]
+async fn back_inside_a_new_tab_goes_back_a_page() {
+    let (iris, browser) = iris_with_new_tab().await;
+    let entries = json!([
+        { "id": 7, "url": "https://example.com/car" },
+        { "id": 8, "url": "https://example.com/car/photos" },
+    ]);
+    let history = json!({ "currentIndex": 1, "entries": entries });
+    browser.answer("Page.getNavigationHistory", history);
+    iris.command(json!({ "command": "back" })).await.unwrap();
+    let went = browser.take("Page.navigateToHistoryEntry");
+    assert_eq!(went, [json!({ "entryId": 7 })]);
+    assert_eq!(browser.tabs(), ["tab-1", "tab-2"]);
+}
+
+#[tokio::test]
+async fn home_and_open_close_the_extra_tabs() {
+    for command in [
+        json!({ "command": "home" }),
+        json!({ "command": "open", "tile": "<b>Films</b>" }),
+    ] {
+        let (iris, browser) = iris_with_new_tab().await;
+        assert_eq!(iris.command(command).await, Ok(json!("opened")));
+        assert_eq!(browser.tabs(), ["tab-1"]);
+        assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+    }
+}
+
+#[tokio::test]
+async fn a_tab_that_closes_itself_leads_back_to_its_opener() {
+    let (iris, browser) = iris_with_new_tab().await;
+    browser.close_tab("tab-2").await;
+    assert_eq!(tab_on_tv(&iris, &browser).await, "tab-1");
+    assert!(browser.take("Target.createTarget").is_empty());
+    assert_eq!(browser.tabs(), ["tab-1"]);
+}
+
+fn field() -> Value {
+    json!({ "id": "1:1", "label": "Make", "text": "Audi", "kind": "text" })
+}
+
+/// The keys and text that the page got, and when its script ran.
+fn typed(browser: &FakeBrowser) -> Vec<Value> {
+    let calls = browser.take_calls().into_iter();
+    calls
+        .filter_map(|(method, params)| match method.as_str() {
+            "Runtime.evaluate" => Some(json!("script")),
+            "Input.dispatchKeyEvent" | "Input.insertText" => Some(params),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn typing_replaces_what_is_in_the_field() {
+    let (iris, browser) = iris_with_tv().await;
+    let all = json!({ "type": "rawKeyDown", "commands": ["selectAll"] });
+    let delete = json!({ "type": "rawKeyDown", "commands": ["deleteBackward"] });
+    // Inserting nothing would leave the old text.
+    for (text, last) in [("BMW", json!({ "text": "BMW" })), ("", delete)] {
+        browser.answer("type", json!({ "insert": text }));
+        let command = json!({ "command": "type", "field": "1:1", "text": text });
+        assert_eq!(iris.command(command).await, Ok(json!("done")));
+        assert_eq!(typed(&browser), [json!("script"), all.clone(), last]);
+    }
+    browser.answer("type", json!({ "done": "no_field" }));
+    let command = json!({ "command": "type", "field": "1:1", "text": "a" });
+    assert_eq!(iris.command(command).await, Ok(json!("no_field")));
+    assert_eq!(typed(&browser), ["script"]);
+}
+
+#[tokio::test]
+async fn enter_is_a_real_key() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("enter", json!({ "press_enter": null }));
+    let command = json!({ "command": "enter", "field": "1:1" });
+    assert_eq!(iris.command(command).await, Ok(json!("done")));
+    let key = json!({ "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 });
+    let (mut down, mut up) = (key.clone(), key);
+    down["type"] = "keyDown".into();
+    down["text"] = "\r".into();
+    up["type"] = "keyUp".into();
+    assert_eq!(typed(&browser), [json!("script"), down, up]);
+}
+
+#[tokio::test]
+async fn texts_from_two_requests_do_not_mix() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("type", json!({ "insert": "BMW" }));
+    let slow = Duration::from_millis(50);
+    browser.answer_late("Input.dispatchKeyEvent", json!({}), slow);
+    let type_it = || iris.command(json!({ "command": "type", "field": "1:1", "text": "BMW" }));
+    let (first, second) = tokio::join!(type_it(), type_it());
+    assert!(first.is_ok() && second.is_ok());
+    let steps = typed(&browser);
+    assert_eq!(steps.len(), 6);
+    assert_eq!(steps[..3], steps[3..]);
+}
+
+#[tokio::test]
+async fn the_pointer_and_a_tap_answer_with_a_field() {
+    let (iris, browser) = iris_with_tv().await;
+    let over = json!({ "move_to": { "x": 3, "y": 4, "field": field() } });
+    browser.answer("point", over);
+    browser.answer("tap", json!({ "click": { "x": 3, "y": 4 } }));
+    browser.answer("fullscreen", json!({ "done": "done" }));
+    browser.answer("get_field", field());
+    let answer = async |command: Value| -> Value {
+        let headers = [(header::HOST, LOCALHOST)];
+        let response = iris.post(MAC, "/api/command", &headers, command).await;
+        serde_json::from_str(&text(response).await).unwrap()
+    };
+    let expected = json!({ "status": "done", "field": field() });
+    let point = json!({ "command": "point", "x": 0.1, "y": 0.1 });
+    assert_eq!(answer(point).await, expected);
+    assert_eq!(answer(json!({ "command": "tap" })).await, expected);
+
+    // A page that's leaving can't answer, but the tap has worked.
+    browser.fail("get_field", "gone");
+    let tap = answer(json!({ "command": "tap" })).await;
+    assert_eq!(tap, json!({ "status": "done" }));
+}
+
+#[tokio::test]
+async fn a_dropdown_is_answered_with_its_options_and_not_clicked() {
+    let (iris, browser) = iris_with_tv().await;
+    let option = json!({ "id": "option:1:1:0:Audi", "title": "Audi", "on": true });
+    let menus = json!([{ "title": "Make", "options": [option] }]);
+    browser.answer("tap", json!({ "choose": menus }));
+    // It was focused before, and has nothing to do with the tap.
+    browser.answer("get_field", field());
+    let headers = [(header::HOST, LOCALHOST)];
+    let tap = json!({ "command": "tap" });
+    let response = iris.post(MAC, "/api/command", &headers, tap).await;
+    let answer: Value = serde_json::from_str(&text(response).await).unwrap();
+    assert_eq!(answer, json!({ "status": "done", "menus": menus }));
+    assert!(browser.take("Input.dispatchMouseEvent").is_empty());
+}
+
+#[tokio::test]
+async fn an_advert_that_opens_behind_a_followed_tab_is_closed() {
+    let start =
+        json!({ "currentIndex": 0, "entries": [{ "id": 7, "url": "https://example.com/car" }] });
+    for (command, left) in [
+        (None, vec!["tab-1", "tab-2"]),
+        (Some("back"), vec!["tab-1"]),
+        (Some("home"), vec!["tab-1"]),
+    ] {
+        let (iris, browser) = iris_with_new_tab().await;
+        browser.answer("read", page(false));
+        browser.answer("Page.getNavigationHistory", start.clone());
+        browser.open_tab_from("tab-1");
+        if let Some(command) = command {
+            iris.command(json!({ "command": command })).await.unwrap();
+        }
+        iris.get(MAC, LOCALHOST, "/api/page").await;
+        assert_eq!(browser.tabs(), left, "{command:?}");
+        assert_eq!(tab_on_tv(&iris, &browser).await, *left.last().unwrap());
+    }
+}
+
+#[tokio::test]
+async fn home_closes_a_tab_that_was_not_followed_yet() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.open_tab_from("tab-1");
+    iris.command(json!({ "command": "home" })).await.unwrap();
+    assert_eq!(browser.tabs(), ["tab-1"]);
+}
+
+#[tokio::test]
+async fn of_several_new_tabs_the_one_on_the_same_site_stays() {
+    let (iris, browser) = iris_with_tv().await;
+    browser.answer("read", page(false));
+    browser.set_url("tab-1", "https://www.cars.example/results");
+    let advert = browser.open_tab_from("tab-1");
+    let listing = browser.open_tab_from("tab-1");
+    browser.set_url(&advert, "https://adverts.example/");
+    browser.set_url(&listing, "https://m.cars.example/car");
+    iris.get(MAC, LOCALHOST, "/api/page").await;
+    assert_eq!(browser.tabs(), ["tab-1".to_owned(), listing]);
 }

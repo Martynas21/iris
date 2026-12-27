@@ -100,6 +100,8 @@ export async function launchChrome() {
       chrome.kill();
       await stopped;
     }
+    // Chrome can start Google's updater, which holds on to this and would keep the tests from ending.
+    chrome.stderr.destroy();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   };
   try {

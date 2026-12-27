@@ -4,16 +4,21 @@ import { readPage, send } from "./api.js";
 import { forgetCards, showRows } from "./cards.js";
 import { flash, layOut, pathWidth, startLandscape } from "./landscape.js";
 import { closeIris, iris, openIris } from "./opening.js";
-import { movePointer } from "./touchpad.js";
+import { lastUsed, movePointer } from "./touchpad.js";
+import { closeTyping, showField } from "./typing.js";
 import { body, choice, clamp, draggable, find, learn, make, root, say, setText, show, showHints, shown, time } from "./view.js";
 
 // What's on the TV. A command changes the player at once, and the TV's answer corrects it.
-const HOME = { home: true, url: "", fullscreen: false, searchable: false, sections: [], rows: [], details: null, player: null };
+const HOME = { home: true, url: "", fullscreen: false, searchable: false, pad: false, sections: [], rows: [], field: null, details: null, player: null };
 let page = null;
 let player = null;
 // This page starts out showing the home page, before the TV has said anything.
 let place = "home";
 let touchpad = false;
+// Whether it opened by itself, and whether someone has closed it since the home page.
+let isPadAutomatic = false;
+let isPadUnwanted = false;
+let padOpenedAt = 0;
 
 // Commands
 const problems = {
@@ -124,7 +129,7 @@ function waitFor(button) {
 }
 // Whether the TV is still on its way: a new address often comes before anything to show there.
 function isInBetween(latest, newPlace) {
-  if (!waiting || latest.home || latest.player) return false;
+  if (!waiting || latest.home || latest.player || latest.pad) return false;
   const now = Date.now();
   const isSame = contentOf(latest) === waiting.content;
   if (newPlace === waiting.from) return false;
@@ -200,6 +205,7 @@ find("#search").addEventListener("touchmove", (event) => {
 }, { passive: false });
 const query = find("#search input");
 find("#find").addEventListener("click", () => {
+  closeTyping();
   find("#search").showModal();
   query.focus();
   query.select();
@@ -215,7 +221,7 @@ find("#search form").addEventListener("submit", (event) => {
 });
 
 const sheet = find("#sheet");
-// What the sheet shows: the player's menus, or the seasons of a title.
+// What the sheet shows: the player's menus, the seasons of a title, or a dropdown on the page.
 let openMenus = "";
 let closing;
 let hasPicked = false;
@@ -237,7 +243,8 @@ sheet.addEventListener("click", ({ target }) => {
   const button = target.closest(".pills button");
   if (!button) return;
   hasPicked = true;
-  for (const other of button.parentElement.children) if (other.ariaPressed) other.ariaPressed = other === button;
+  const others = openMenus === "dropdown" ? sheet.querySelectorAll(".pills button") : button.parentElement.children;
+  for (const other of others) if (other.ariaPressed) other.ariaPressed = other === button;
   clearTimeout(closing);
   closing = setTimeout(() => sheet.close(), 450);
 });
@@ -281,6 +288,12 @@ function showSheet(menus, picture) {
   const focused = sheet.contains(document.activeElement) ? document.activeElement.dataset.card : undefined;
   find("div", sheet).replaceChildren(...groups);
   if (focused) [...sheet.querySelectorAll("[data-card]")].find((button) => button.dataset.card === focused)?.focus();
+}
+function showDropdown(menus) {
+  if (!touchpad) return;
+  openSheet("dropdown");
+  showSheet(menus);
+  find('[aria-pressed="true"]', sheet)?.scrollIntoView({ block: "center" });
 }
 find("#menus").addEventListener("click", () => {
   openSheet("player");
@@ -513,7 +526,7 @@ let sentPlace = "";
 let arrivedAt = 0;
 
 function showPage(latest, isCurrent) {
-  const { home, url, searchable, sections: links, rows, details } = latest;
+  const { home, url, searchable, pad, sections: links, rows, details } = latest;
   const newPlace = home ? "home" : url + (details ? "#details" : "");
   const hasMoved = newPlace !== place;
   if (isInBetween(latest, newPlace)) return;
@@ -523,7 +536,12 @@ function showPage(latest, isCurrent) {
       places.clear();
       query.value = "";
     }
-    if (home || !page) touchpad = false;
+    if (home || !page || (isPadAutomatic && !pad)) touchpad = isPadAutomatic = false;
+    if (home) isPadUnwanted = false;
+    else if (pad && !touchpad && !isPadUnwanted && !latest.player) {
+      touchpad = isPadAutomatic = true;
+    }
+    padOpenedAt = performance.now();
     if (asked && !home) learned.set(url, asked);
     asked = "";
     place = newPlace;
@@ -534,11 +552,14 @@ function showPage(latest, isCurrent) {
     padScroll = 0;
     forgetCards();
     shown.clear();
-    if (sheet.open) sheet.close();
+    // A page can change its address while something is chosen on it.
+    if (sheet.open && (home || openMenus !== "dropdown")) sheet.close();
     if (home && find("#search").open) find("#search").close();
     find("#next").ariaDisabled = null;
     returnTo = places.get(place) || null;
   }
+  // A video often appears after its page. Once the touchpad is in use, it stays.
+  if (isPadAutomatic && latest.player && lastUsed() < padOpenedAt) touchpad = isPadAutomatic = false;
   if (hasMoved) jumpedAt = -Infinity;
   if (hasMoved || !player || !latest.player) acceptPlayer(latest.player);
   else if (isCurrent && !volume.classList.contains("held") && wantedLevel === null) acceptPlayer(latest.player);
@@ -564,6 +585,7 @@ function showPage(latest, isCurrent) {
   find("#where").hidden = home || touchpad || Boolean(details || player);
   find("#sections").hidden = !links.length;
   find("#touchpad").hidden = !touchpad;
+  if (!touchpad) closeTyping();
   find("#pad").ariaPressed = touchpad;
   setText(find("#pad span"), touchpad ? "Close pad" : "Touchpad");
   find("#find").disabled = !searchable;
@@ -578,8 +600,8 @@ function showPage(latest, isCurrent) {
   const app = home ? undefined : [...document.querySelectorAll("#apps button")].find((button) => hostOf(button.dataset.url) === host);
   for (const button of document.querySelectorAll("#apps button")) button.ariaCurrent = button === app ? "page" : null;
   if (hasMoved) app?.scrollIntoView({ block: "nearest", inline: "center" });
-  query.placeholder = app ? `Search ${app.textContent}` : "Search";
-  setText(find("#search p"), `Searching ${app?.textContent ?? ""}…`);
+  query.placeholder = pad ? "Search Google or enter an address" : app ? `Search ${app.textContent}` : "Search";
+  setText(find("#search p"), pad ? "Loading…" : `Searching ${app?.textContent ?? ""}…`);
   find("#search nav").hidden = !links.length || (!player && !details);
   show("sections", links, (links) => {
     showSections(links);
@@ -625,6 +647,7 @@ function fail(reason) {
   }
   outside = hour;
   body.classList.add("lost");
+  closeTyping();
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   stopWaiting();
   layOut();
@@ -635,6 +658,7 @@ async function refresh() {
   const before = changes;
   const wasQuiet = !pending;
   const read = ++reads;
+  const readAt = performance.now();
   let response;
   let latest;
   try {
@@ -655,6 +679,7 @@ async function refresh() {
   oldestRead = read;
   if (latest.home) homeUntil = 0;
   else if (Date.now() < homeUntil) return;
+  showField(latest.field, readAt);
   showPage(latest, wasQuiet && !pending && before === changes);
 }
 
@@ -662,6 +687,8 @@ let padScroll = 0;
 function togglePad() {
   if (!touchpad) padScroll = scrollY;
   touchpad = !touchpad;
+  isPadAutomatic = false;
+  isPadUnwanted = !touchpad;
   showPage(page, null);
   scrollTo(0, touchpad ? 0 : padScroll);
 }
@@ -700,7 +727,7 @@ async function repeat(task, delay) {
 }
 for (const name of ["touchmove", "wheel", "keydown"]) {
   addEventListener(name, ({ target }) => {
-    if (!target.closest?.("#sky, #volume, #touchpad, dialog")) scrolledByHand = true;
+    if (!target.closest?.("#sky, #volume, #touchpad, #typing, dialog")) scrolledByHand = true;
   }, { passive: true });
 }
 // Without this, Safari doesn't show presses.
@@ -719,4 +746,4 @@ startLandscape(() => ({
 repeat(refresh, 1000);
 repeat(async () => { if (player?.seekable && !document.hidden) showPosition(); }, 250);
 repeat(follow, 50);
-repeat(movePointer, 30);
+repeat(() => movePointer(showDropdown), 30);

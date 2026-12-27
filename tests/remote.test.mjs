@@ -8,7 +8,7 @@ import { after, afterEach, before, beforeEach, test } from "node:test";
 import { launchChrome } from "./support/chrome.mjs";
 import { assetType, readAsset, renderTemplate } from "./support/template.mjs";
 
-const HOME = { home: true, url: "http://127.0.0.1:7777/tv", fullscreen: false, searchable: false, sections: [], rows: [], details: null, player: null };
+const HOME = { home: true, url: "http://127.0.0.1:7777/tv", fullscreen: false, searchable: false, pad: false, sections: [], rows: [], field: null, details: null, player: null };
 const cards = (count, name = "Film") =>
   Array.from({ length: count }, (_, i) => ({ id: `${name}:${i}`, title: `${name} ${i}`, detail: "2024", image: "" }));
 const BROWSE = {
@@ -624,4 +624,343 @@ test("a phone that's no longer paired loads the page again, to pair", async () =
   };
   await until(() => iris.loads > loads);
   assert.equal(iris.loads, loads + 1);
+});
+
+const PRICE = { id: "1:1", label: "Max price", text: "12000", kind: "decimal" };
+const TYPING = { ...BROWSE, field: PRICE };
+const isTyping = () => tab.run(() => document.activeElement === document.querySelector("#typing input"));
+const typedText = () => tab.run(() => document.querySelector("#typing input").value);
+const write = (text) => tab.command("Input.insertText", { text });
+const only = (name) => iris.commands.filter(({ command }) => command === name);
+
+// Moves the pointer over the field, and taps it.
+async function tapField(tapped = async () => json({ status: "done", field: PRICE })) {
+  iris.command = ({ command }) => {
+    if (command === "point") return json({ status: "done", field: PRICE });
+    if (command !== "tap") return json({ status: "done" });
+    iris.shown = TYPING;
+    return tapped();
+  };
+  await openTouchpad();
+  await touch("touchStart", [100, 200]);
+  await touch("touchMove", [160, 200]);
+  await touch("touchEnd");
+  await until(() => only("point").length);
+  await pause(100);
+  await touch("touchStart", [160, 200]);
+  await touch("touchEnd");
+}
+
+test("tapping a field opens the keyboard within the touch, and keeps what's typed at once", async () => {
+  let answer;
+  await tapField(() => new Promise((resolve) => { answer = resolve; }));
+  assert.equal(await isTyping(), true);
+  assert.equal(await typedText(), "12000");
+  assert.equal(await text("#typing label"), "Max price");
+  await write("15");
+  await write("000");
+  await pause(200);
+  assert.deepEqual(only("type"), []);
+  answer(json({ status: "done", field: PRICE }));
+  await until(() => only("type").length);
+  assert.deepEqual(only("type"), [{ command: "type", field: "1:1", text: "15000" }]);
+  // The browser's own answer to the touch mustn't take the keyboard away.
+  await pause(400);
+  assert.equal(await isTyping(), true);
+});
+
+test("typing sends the whole text, and only the latest", async () => {
+  await tapField();
+  const { command } = iris;
+  let answer;
+  iris.command = (sent) => (sent.command === "type" ? new Promise((resolve) => { answer = () => resolve(json({ status: "done" })); }) : command(sent));
+  await pause(200);
+  await write("1");
+  await until(() => answer);
+  for (const letter of "500") await write(letter);
+  await pause(200);
+  assert.equal(only("type").length, 1);
+  answer();
+  await until(() => only("type").length === 2);
+  assert.equal(only("type")[1].text, "1500");
+});
+
+test("Go sends the text before Enter, and closes the panel", async () => {
+  await tapField();
+  await pause(200);
+  await write("9000");
+  await tab.command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+  await until(() => only("enter").length);
+  const last = iris.commands.filter(({ command }) => /type|enter/.test(command)).slice(-2);
+  assert.deepEqual(last, [{ command: "type", field: "1:1", text: "9000" }, { command: "enter", field: "1:1" }]);
+  assert.equal(await isShown("#typing"), false);
+});
+
+test("a tap that turns out not to be on a field closes the panel", async () => {
+  let answer;
+  await tapField(() => new Promise((resolve) => { answer = resolve; }));
+  await until(() => answer);
+  await write("lost");
+  iris.shown = BROWSE;
+  answer(json({ status: "done" }));
+  await see(() => !document.querySelector("#typing").checkVisibility());
+  await pause(200);
+  assert.deepEqual(only("type"), []);
+});
+
+test("a field that the page chose itself is offered", async () => {
+  await openTouchpad();
+  assert.equal(await isShown("#type-here"), false);
+  iris.shown = { ...BROWSE, field: { id: "frame", label: "", text: "", kind: "frame" } };
+  await see(hasText, "#type-here", "Type on the TV");
+  iris.shown = TYPING;
+  await see(hasText, "#type-here", "Type in Max price");
+  assert.equal(await isTyping(), false);
+  await press("#type-here");
+  assert.equal(await isTyping(), true);
+  assert.equal(await tab.run(() => document.querySelector("#typing input").inputMode), "decimal");
+  assert.equal(await isShown("#type-here"), false);
+  await write("7000");
+  await until(() => only("type").length);
+  await press("#typing [type=button]");
+  assert.equal(await isShown("#typing"), false);
+  await press("#pad");
+  assert.equal(await isShown("#type-here"), false);
+});
+
+test("a password is left to the computer", async () => {
+  await openTouchpad();
+  iris.shown = { ...BROWSE, field: { id: "1:2", label: "Password", text: "", kind: "password" } };
+  await see(hasText, "#type-here", "Type this password on the computer");
+  await press("#type-here");
+  assert.equal(await isShown("#typing"), false);
+});
+
+test("the panel survives a new address and a redrawn field", async () => {
+  await tapField();
+  await pause(200);
+  iris.shown = { ...TYPING, url: `${BROWSE.url}?price=1`, field: { ...PRICE, id: "1:9", text: "1" } };
+  const { reads } = iris;
+  await until(() => iris.reads > reads + 1);
+  assert.equal(await isTyping(), true);
+  assert.equal(await typedText(), "12000");
+  await write("8000");
+  await until(() => only("type").length);
+  assert.deepEqual(only("type"), [{ command: "type", field: "1:9", text: "8000" }]);
+});
+
+test("text that came too late for a redrawn field is sent to the new one", async () => {
+  await tapField();
+  await pause(200);
+  const { command } = iris;
+  iris.command = (sent) => (sent.command === "type" && sent.field === "1:1" ? json({ status: "no_field" }) : command(sent));
+  iris.shown = { ...TYPING, field: { ...PRICE, id: "1:9" } };
+  await write("8000");
+  await until(() => only("type").some(({ field, text }) => field === "1:9" && text === "8000"));
+  assert.equal(await isTyping(), true);
+});
+
+test("the panel closes when its field is gone", async () => {
+  await tapField();
+  await pause(200);
+  iris.shown = BROWSE;
+  await see(() => !document.querySelector("#typing").checkVisibility());
+  assert.equal(await isShown("#type-here"), false);
+});
+
+test("Go waits for the TV to answer the tap", async () => {
+  let answer;
+  await tapField(() => new Promise((resolve) => { answer = resolve; }));
+  await write("9000");
+  await tab.command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+  await pause(200);
+  await until(() => answer);
+  answer(json({ status: "done", field: PRICE }));
+  await until(() => only("enter").length);
+  assert.deepEqual(only("type"), [{ command: "type", field: "1:1", text: "9000" }]);
+});
+
+const YEARS = Array.from({ length: 80 }, (_, i) => ({ id: `option:1:2:${i}:${1946 + i}`, title: `Year ${1946 + i}`, on: i === 60 }));
+async function tapDropdown() {
+  iris.command = ({ command }) => json({ status: "done", ...(command === "tap" && { menus: [{ title: "Year", options: YEARS }] }) });
+  await openTouchpad();
+  await touch("touchStart", [100, 200]);
+  await touch("touchEnd");
+  await see(() => document.querySelector("#sheet").open);
+}
+
+test("a dropdown opens as a sheet with the current choice in view, and choosing closes it", async () => {
+  await tapDropdown();
+  const isInView = await tab.run(() => {
+    const box = document.querySelector('#sheet [aria-pressed="true"]').getBoundingClientRect();
+    const sheet = document.querySelector("#sheet").getBoundingClientRect();
+    return box.top >= sheet.top && box.bottom <= sheet.bottom;
+  });
+  assert.equal(isInView, true);
+  iris.commands = [];
+  await press(`#sheet [data-card="${YEARS[62].id}"]`);
+  await until(() => iris.commands.length);
+  assert.deepEqual(iris.commands[0], { command: "select", card: YEARS[62].id });
+  await see(() => !document.querySelector("#sheet").open);
+});
+
+test("a dropdown's sheet stays when the page is read again, even with a new address", async () => {
+  await tapDropdown();
+  iris.shown = { ...BROWSE, url: `${BROWSE.url}?make=1` };
+  const { reads } = iris;
+  await until(() => iris.reads > reads + 1);
+  assert.equal(await tab.run(() => document.querySelector("#sheet").open), true);
+  iris.shown = HOME;
+  await see(() => !document.querySelector("#sheet").open);
+});
+
+const ANY = { ...HOME, home: false, url: "https://cars.example/", searchable: true, pad: true, rows: [{ title: "On the TV", strip: false, cards: cards(3) }] };
+const padIsShown = () => document.querySelector("#touchpad").checkVisibility();
+async function showOnTv(page) {
+  iris.shown = page;
+  const { reads } = iris;
+  await until(() => iris.reads > reads + 1);
+  await pause(50);
+}
+
+test("an unknown site starts on the touchpad, which closes for one that's known", async () => {
+  await open(ANY);
+  assert.equal(await tab.run(padIsShown), true);
+  await showOnTv(BROWSE);
+  assert.equal(await tab.run(padIsShown), false);
+  // One that was opened by hand stays.
+  await press("#pad");
+  await showOnTv({ ...BROWSE, url: `${BROWSE.url}/2` });
+  assert.equal(await tab.run(padIsShown), true);
+});
+
+test("an unknown site with a video shows the player", async () => {
+  await open({ ...ANY, player: PLAYER });
+  assert.equal(await tab.run(padIsShown), false);
+  assert.equal(await isShown("#player"), true);
+});
+
+test("a closed touchpad stays closed until going home", async () => {
+  await open(ANY);
+  await press("#pad");
+  await showOnTv({ ...ANY, url: "https://cars.example/2" });
+  assert.equal(await tab.run(padIsShown), false);
+  assert.equal(await isShown("#rows"), true);
+  await showOnTv(HOME);
+  await showOnTv(ANY);
+  assert.equal(await tab.run(padIsShown), true);
+});
+
+test("the search says what it searches", async () => {
+  const placeholder = () => tab.run(() => document.querySelector("#search input").placeholder);
+  await open(ANY);
+  assert.equal(await placeholder(), "Search Google or enter an address");
+  await showOnTv({ ...ANY, url: "https://www.netflix.com/browse", pad: false });
+  assert.equal(await placeholder(), "Search Netflix");
+  await showOnTv({ ...ANY, url: "https://www.netflix.com/other" });
+  assert.equal(await placeholder(), "Search Google or enter an address");
+});
+
+test("the TV can go full screen from the touchpad, without a tap on the page", async () => {
+  await open(ANY);
+  const { x, y } = await tab.run(() => {
+    const box = document.querySelector("#full").getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  });
+  await touch("touchStart", [x, y]);
+  await touch("touchEnd");
+  await until(() => only("fullscreen").length);
+  await pause(200);
+  assert.deepEqual(only("tap"), []);
+});
+
+// A TV whose field really holds what's typed into it.
+function holdField(field, delay = 0) {
+  const { command } = iris;
+  iris.shown = { ...BROWSE, field };
+  iris.command = async (sent) => {
+    if (sent.command === "type") {
+      await pause(delay);
+      if (sent.field !== iris.shown.field?.id) return json({ status: "no_field" });
+      iris.shown = { ...iris.shown, field: { ...iris.shown.field, text: sent.text } };
+    }
+    if (sent.command === "tap") return json({ status: "done", field: iris.shown.field });
+    return command(sent);
+  };
+}
+const nextReads = async () => {
+  const { reads } = iris;
+  await until(() => iris.reads > reads + 1);
+  await pause(100);
+};
+
+test("another tap on the field keeps the text that's on its way", async () => {
+  await tapField();
+  await pause(200);
+  holdField(PRICE, 300);
+  await write("15000");
+  await touch("touchStart", [160, 200]);
+  await touch("touchEnd");
+  await until(() => only("tap").length === 2);
+  await nextReads();
+  assert.deepEqual([...new Set(only("type").map(({ text }) => text))], ["15000"]);
+  assert.equal(iris.shown.field.text, "15000");
+  assert.equal(await typedText(), "15000");
+});
+
+test("text is sent again to a field that was redrawn with an older one", async () => {
+  await tapField();
+  await pause(200);
+  holdField(PRICE);
+  await write("15000");
+  await until(() => iris.shown.field.text === "15000");
+  iris.shown = { ...TYPING, field: { ...PRICE, id: "1:9", text: "1" } };
+  await until(() => iris.shown.field.text === "15000");
+  assert.equal(only("type").at(-1).field, "1:9");
+  // A site that writes it another way each time isn't fought.
+  iris.shown = { ...TYPING, field: { ...PRICE, id: "1:10", text: "15 000" } };
+  await nextReads();
+  assert.equal(only("type").length, 2);
+});
+
+test("tapping a field with several lines doesn't change it", async () => {
+  const message = { ...PRICE, text: "Hello,\nis it still for sale?", kind: "text" };
+  await tapField(async () => json({ status: "done", field: message }));
+  iris.shown = { ...BROWSE, field: message };
+  await nextReads();
+  assert.deepEqual(only("type"), []);
+});
+
+test("text doesn't move on to another field without a name", async () => {
+  const unnamed = { ...PRICE, label: "" };
+  await tapField(async () => json({ status: "done", field: unnamed }));
+  holdField(unnamed);
+  await write("1");
+  await until(() => only("type").length);
+  iris.shown = { ...BROWSE, field: { id: "frame", label: "", text: "", kind: "frame" } };
+  await see(() => !document.querySelector("#typing").checkVisibility());
+  assert.ok(only("type").every(({ field }) => field === "1:1"));
+});
+
+test("closing the panel still sends the last letters", async () => {
+  await tapField();
+  await pause(200);
+  holdField(PRICE, 200);
+  await write("Go");
+  await until(() => only("type").length);
+  await write("lf");
+  await press("#typing [type=button]");
+  await until(() => iris.shown.field.text === "Golf");
+});
+
+test("an unknown site's video that shows up late still gets the player, unless the touchpad is in use", async () => {
+  await open(ANY);
+  await showOnTv({ ...ANY, player: PLAYER });
+  assert.equal(await tab.run(padIsShown), false);
+  await showOnTv({ ...ANY, url: "https://cars.example/2" });
+  assert.equal(await tab.run(padIsShown), true);
+  await touch("touchStart", [100, 300]);
+  await touch("touchEnd");
+  await showOnTv({ ...ANY, url: "https://cars.example/2", player: PLAYER });
+  assert.equal(await tab.run(padIsShown), true);
 });

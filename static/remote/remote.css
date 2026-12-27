@@ -55,7 +55,9 @@ body:is(.pad, .detail) #scene { display: none; }
 #full svg { width: 1.5rem; }
 #full:active { scale: 0.88; transition-duration: 0s; }
 #full[aria-pressed="false"] .leave, #full[aria-pressed="true"] .enter { display: none; }
-body:is(.pad, .detail, .lost) #full { display: none; }
+body:is(.pad.playing, .detail:not(.pad), .lost) #full { display: none; }
+/* In the corner of the touchpad. */
+.pad #full { top: calc(1.5rem + env(safe-area-inset-top)); right: calc(var(--edge) + 0.25rem); }
 .scrubbing #full { opacity: 0; }
 
 /* The TV's home page: every app is a hill. */
@@ -264,6 +266,9 @@ body:not(.paused) .paused-icon, body.paused .playing-icon { display: none; }
 .pad.playing #touchpad { position: absolute; z-index: 1; inset: 0 0 auto; height: calc(var(--controls) - 1.875rem - env(safe-area-inset-top)); }
 .pad :is(#what, #sky, #times) { visibility: hidden; }
 #touchpad span { display: block; }
+#type-here { position: absolute; z-index: 2; top: calc(2rem + env(safe-area-inset-top)); left: 50%; translate: -50% 0; width: max-content; max-width: calc(100% - 2 * var(--edge) - 7rem); min-height: 3rem; padding: 0.5rem 1.5rem; border-radius: 1.5rem; background: var(--glow); color: #06111d; }
+#type-here:disabled { background: none; color: var(--quiet); }
+body:not(.pad) #type-here { display: none; }
 
 #bar {
   position: fixed;
@@ -302,13 +307,19 @@ dialog[open]::backdrop { opacity: 1; }
 .pills.short { display: grid; grid-template-columns: repeat(4, 1fr); font-variant-numeric: tabular-nums; }
 .pills.short button { padding: 0; }
 .pills [aria-pressed="true"] { background: var(--glow); color: #06111d; }
+/* Looks like the search, but leaves the touchpad usable. */
+#typing { position: fixed; z-index: 4; inset: 0 0 auto; max-width: 40rem; margin: 0 auto; padding: calc(1rem + env(safe-area-inset-top)) var(--edge) 0.5rem; border-radius: 0 0 1.75rem 1.75rem; background: color-mix(in srgb, var(--raised) 45%, var(--ground)); box-shadow: 0 0.25rem 1.25rem rgb(0 0 0 / 0.5); }
+#typing label { display: block; color: var(--quiet); }
+#typing div { display: flex; align-items: center; gap: 0.5rem; }
+#typing button { flex: none; width: 3rem; height: 3rem; margin-right: -0.75rem; display: grid; place-items: center; color: var(--quiet); }
+#typing svg { width: 1.375rem; }
 #search { inset: 0 0 auto; margin: 0 auto; padding: calc(1rem + env(safe-area-inset-top)) var(--edge) 1rem; border-radius: 0 0 1.75rem 1.75rem; translate: 0 -100%; }
 #search[open] { translate: 0 0; }
 @starting-style { #search[open] { translate: 0 -100%; } }
 #search form { display: flex; flex-direction: row-reverse; align-items: center; gap: 0.5rem; }
 #search form button { flex: none; width: 3rem; height: 3rem; margin-right: -0.75rem; display: grid; place-items: center; color: var(--quiet); }
 #search form svg { width: 1.375rem; }
-#search input { width: 100%; min-width: 0; height: 3.5rem; border-radius: 0; outline: 0; font-size: 1.625rem; font-weight: 600; letter-spacing: -0.02em; appearance: none; -webkit-appearance: none; caret-color: var(--glow); }
+#search input, #typing input { width: 100%; min-width: 0; height: 3.5rem; border-radius: 0; outline: 0; font-size: 1.625rem; font-weight: 600; letter-spacing: -0.02em; appearance: none; -webkit-appearance: none; caret-color: var(--glow); }
 #search input::placeholder { color: rgb(255 255 255 / 0.5); opacity: 1; }
 #search input::-webkit-search-cancel-button { display: none; }
 #search p { display: none; min-height: 3.5rem; align-content: center; font-size: 1.625rem; font-weight: 600; letter-spacing: -0.02em; }

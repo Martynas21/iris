@@ -33,9 +33,13 @@ pub struct FakeBrowser {
 struct Browser {
     port: u16,
     tabs: Vec<String>,
+    /// Which tab opened another, by the ID of the other.
+    openers: HashMap<String, String>,
+    urls: HashMap<String, String>,
     opened: usize,
     /// How many times a tab has been connected to.
     connections: usize,
+    last_used_tab: String,
     calls: Vec<Call>,
     answers: HashMap<&'static str, Answer>,
 }
@@ -57,8 +61,11 @@ impl FakeBrowser {
         let state = Arc::new(Mutex::new(Browser {
             port,
             tabs: vec!["restored".into()],
+            openers: HashMap::new(),
+            urls: HashMap::new(),
             opened: 0,
             connections: 0,
+            last_used_tab: String::new(),
             calls: Vec::new(),
             answers: HashMap::new(),
         }));
@@ -92,10 +99,38 @@ impl FakeBrowser {
         self.state.lock().unwrap().tabs.clone()
     }
 
+    /// Opens a tab as a page would, and returns its ID.
+    pub fn open_tab_from(&self, opener: &str) -> String {
+        let mut browser = self.state.lock().unwrap();
+        let id = browser.add_tab();
+        browser.openers.insert(id.clone(), opener.to_owned());
+        id
+    }
+
+    pub async fn close_tab(&self, id: &str) {
+        self.state.lock().unwrap().tabs.retain(|tab| tab != id);
+        // Iris hears of it a moment later.
+        sleep(Duration::from_millis(100)).await;
+    }
+
     pub async fn close_tabs(&self) {
         self.state.lock().unwrap().tabs.clear();
         // Iris hears of it a moment later.
         sleep(Duration::from_millis(100)).await;
+    }
+
+    pub fn set_url(&self, tab: &str, url: &str) {
+        let mut browser = self.state.lock().unwrap();
+        browser.urls.insert(tab.to_owned(), url.to_owned());
+    }
+
+    pub fn open_tab(&self) -> String {
+        self.state.lock().unwrap().add_tab()
+    }
+
+    /// The tab that the last call to any tab was for.
+    pub fn last_used_tab(&self) -> String {
+        self.state.lock().unwrap().last_used_tab.clone()
     }
 
     pub fn connections(&self) -> usize {
@@ -170,6 +205,9 @@ async fn serve(mut socket: WebSocket, state: Shared, tab: Option<String>) {
         };
         let request: Value = serde_json::from_str(&text).unwrap();
         let method = request["method"].as_str().unwrap();
+        if let Some(tab) = &tab {
+            state.lock().unwrap().last_used_tab.clone_from(tab);
+        }
         let (mut reply, delay) = state.lock().unwrap().carry_out(method, &request["params"]);
         reply["id"] = request["id"].clone();
         let replies = replies.clone();
@@ -181,6 +219,13 @@ async fn serve(mut socket: WebSocket, state: Shared, tab: Option<String>) {
 }
 
 impl Browser {
+    fn add_tab(&mut self) -> String {
+        self.opened += 1;
+        let id = format!("tab-{}", self.opened);
+        self.tabs.push(id.clone());
+        id
+    }
+
     /// Returns the reply, and how long to wait before sending it.
     fn carry_out(&mut self, method: &str, params: &Value) -> (Value, Duration) {
         self.calls.push((method.to_owned(), params.clone()));
@@ -208,17 +253,23 @@ impl Browser {
     fn usual_result(&mut self, method: &str, params: &Value) -> Value {
         match method {
             "Target.createTarget" => {
-                self.opened += 1;
-                let id = format!("tab-{}", self.opened);
-                self.tabs.push(id.clone());
-                json!({ "targetId": id })
+                json!({ "targetId": self.add_tab() })
             }
             "Target.closeTarget" => {
                 self.tabs.retain(|tab| params["targetId"] != **tab);
                 json!({ "success": true })
             }
             "Target.getTargets" => {
-                let info = |id: &String| json!({ "targetId": id, "type": "page" });
+                let info = |id: &String| {
+                    let mut info = json!({ "targetId": id, "type": "page", "url": "" });
+                    if let Some(url) = self.urls.get(id) {
+                        info["url"] = json!(url);
+                    }
+                    if let Some(opener) = self.openers.get(id) {
+                        info["openerId"] = json!(opener);
+                    }
+                    info
+                };
                 let mut targets: Vec<_> = self.tabs.iter().map(info).collect();
                 targets.push(json!({ "targetId": "worker", "type": "service_worker" }));
                 json!({ "targetInfos": targets })

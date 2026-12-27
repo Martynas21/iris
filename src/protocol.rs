@@ -56,9 +56,22 @@ pub enum TvCommand {
     Scroll {
         by: f64,
     },
+    /// Replaces the text of a field on the TV.
+    Type {
+        field: String,
+        text: String,
+    },
+    /// Presses Enter in a field on the TV.
+    Enter {
+        field: String,
+    },
 }
 
 /// What the TV shows, as far as a phone needs to know.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a separate fact about the page"
+)]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Page {
     /// Whether this is Iris's own home page. The page itself doesn't know.
@@ -68,8 +81,12 @@ pub struct Page {
     /// Whether the page fills the TV, without the browser around it.
     pub fullscreen: bool,
     pub searchable: bool,
+    /// Whether the touchpad suits the page better than a list of what's on it.
+    pub pad: bool,
     pub sections: Vec<Action>,
     pub rows: Vec<Row>,
+    /// The focused field, which is where text would go.
+    pub field: Option<Field>,
     pub details: Option<Details>,
     pub player: Option<Player>,
 }
@@ -78,6 +95,17 @@ pub struct Page {
 pub struct Action {
     pub id: String,
     pub title: String,
+}
+
+/// Something on the TV that can be typed into.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    /// Always empty for passwords.
+    pub text: String,
+    /// `password`, `frame` for something inside another site's frame, or an HTML `inputmode`.
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -138,6 +166,22 @@ pub struct MenuOption {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Outcome {
     pub status: Status,
+    /// The field that a tap led to, or that the pointer is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<Field>,
+    /// The options of a dropdown that was tapped, to select one of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub menus: Vec<Menu>,
+}
+
+impl From<Status> for Outcome {
+    fn from(status: Status) -> Self {
+        Self {
+            status,
+            field: None,
+            menus: Vec::new(),
+        }
+    }
 }
 
 /// What became of a command.
@@ -149,6 +193,7 @@ pub enum Status {
     Paused,
     NoVideo,
     NoCard,
+    NoField,
     Volume(u8),
     Muted,
     Done,
@@ -168,6 +213,7 @@ impl fmt::Display for Status {
             Self::Paused => f.write_str("Paused"),
             Self::NoVideo => f.write_str("No video on this page"),
             Self::NoCard => f.write_str("That card is no longer on the TV"),
+            Self::NoField => f.write_str("That field is no longer on the TV"),
             Self::Volume(level) => write!(f, "Volume {level}%"),
             Self::Muted => f.write_str("Muted"),
             Self::Done => f.write_str("Done"),

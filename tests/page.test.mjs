@@ -12,8 +12,8 @@ const OTHER = "https://app.example/";
 const FALLBACK = "On the TV";
 
 const source = (name) => readFile(new URL(`../src/browser/scripts/${name}`, import.meta.url), "utf8");
-const [script, youtube, netflix, screen] = await Promise.all(["page.js", "youtube.js", "netflix.js", "screen.js"].map(source));
-const PAGE = `(request) => (${script})(request, [${youtube},${netflix}],${screen})`;
+const [script, youtube, netflix, google, screen, fields] = await Promise.all(["page.js", "youtube.js", "netflix.js", "google.js", "screen.js", "fields.js"].map(source));
+const PAGE = `(request) => (${script})(request, [${youtube},${netflix},${google}],${screen},${fields})`;
 
 let chrome;
 let tab;
@@ -41,7 +41,7 @@ async function open(url, body) {
 const { home, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
 
 function checkShape(value, example = EXAMPLE, path = "page") {
-  if (value === null && ["page.details", "page.player"].includes(path)) return;
+  if (value === null && ["page.details", "page.field", "page.player"].includes(path)) return;
   if (Array.isArray(example)) {
     assert.ok(Array.isArray(value), `${path} isn't a list`);
     value.forEach((item, index) => checkShape(item, example[0], `${path}[${index}]`));
@@ -113,6 +113,7 @@ for (const [name, profiles] of [
     const page = await read();
     assert.deepEqual(titles(page), ["Ana"]);
     assert.deepEqual(page.sections, []);
+    assert.equal(page.searchable, false);
   });
 }
 
@@ -523,15 +524,13 @@ test("sections and searches lead to the site's own pages", async () => {
   assert.deepEqual(await act("select", "section:films"), { navigate: "https://www.netflix.com/browse/genre/34399" });
   assert.deepEqual(await act("search", "a & b"), { navigate: "https://www.netflix.com/search?q=a%20%26%20b" });
   assert.deepEqual(await act("select", "title:0:99"), { done: "no_card" });
-  await open(OTHER, "");
-  assert.deepEqual(await act("search", "a"), { done: "no_card" });
 });
 
 test("the pointer starts in the middle and stays on the screen", async () => {
   await open(OTHER, "<p>Text</p>");
   assert.deepEqual(await act("tap"), { click: { x: 640, y: 360 } });
-  assert.deepEqual(await act("point", { x: 0.1, y: -0.1 }), { move_to: { x: 768, y: 232 } });
-  assert.deepEqual(await act("point", { x: 5, y: 5 }), { move_to: { x: 1279, y: 719 } });
+  assert.deepEqual(await act("point", { x: 0.1, y: -0.1 }), { move_to: { x: 768, y: 232, field: null } });
+  assert.deepEqual(await act("point", { x: 5, y: 5 }), { move_to: { x: 1279, y: 719, field: null } });
   assert.deepEqual(await act("wheel", 0.5), { wheel: { x: 1279, y: 719, by: 360 } });
 });
 
@@ -577,4 +576,247 @@ test("a tap on a site's own fullscreen button is retried with the same element, 
   await act("point", { x: 0, y: 0 });
   assert.equal(await tab.evaluate("document.querySelector('#iris-pointer').parentElement.id"), "player");
   await tab.evaluate("document.exitFullscreen()");
+});
+
+const FIELD = `<label for="price">Max price</label><input id="price" type="number" value="12000">`;
+const focus = (selector) => tab.run((selector) => document.querySelector(selector).focus(), selector);
+
+test("the focused field is described", async () => {
+  await open(OTHER, FIELD);
+  assert.equal((await read()).field, null);
+  await focus("#price");
+  const { id, ...field } = (await read()).field;
+  assert.deepEqual(field, { label: "Max price", text: "12000", kind: "decimal" });
+  assert.equal((await read()).field.id, id);
+  assert.deepEqual(await act("get_field"), { id, ...field });
+});
+
+test("a field on another page has another ID", async () => {
+  const ids = [];
+  for (const url of [OTHER, `${OTHER}next`]) {
+    await open(url, FIELD);
+    await focus("#price");
+    ids.push((await read()).field.id);
+  }
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test("fields are named by what's around them", async () => {
+  const names = [
+    [`<input aria-label="By label" aria-labelledby="other" placeholder="no"><b id="other">no</b>`, "By label"],
+    [`<b id="other">By another</b><input aria-labelledby="other" placeholder="no">`, "By another"],
+    [`<label>Around <input placeholder="no"></label>`, "Around"],
+    [`<input placeholder="Inside" title="no">`, "Inside"],
+    [`<input title="On hover" name="no">`, "On hover"],
+    [`<input name="q">`, "q"],
+    [`<input>`, ""],
+  ];
+  for (const [body, label] of names) {
+    await open(OTHER, body);
+    await focus("input");
+    assert.equal((await read()).field.label, label);
+  }
+});
+
+test("a password's text stays in the page", async () => {
+  await open(OTHER, `<input type="password" value="secret">`);
+  await focus("input");
+  const { field } = await read();
+  assert.equal(field.kind, "password");
+  assert.equal(field.text, "");
+  assert.deepEqual(await act("type", { field: field.id, text: "a" }), { done: "no_field" });
+});
+
+test("only what can be typed into is a field", async () => {
+  const types = ["checkbox", "radio", "button", "submit", "range", "color", "file", "date"];
+  const others = [...types.map((type) => `<input type="${type}">`), "<input readonly>", "<button>Go</button>", `<p tabindex="0">Text</p>`];
+  for (const body of others) {
+    await open(OTHER, body);
+    await focus("input, button, p");
+    assert.equal((await read()).field, null, body);
+  }
+  for (const [body, text, kind] of [
+    ["<textarea>One</textarea>", "One", "text"],
+    ["<p contenteditable>Two</p>", "Two", "text"],
+    [`<input type="search" value="Three">`, "Three", "search"],
+    [`<input inputmode="numeric" value="4">`, "4", "numeric"],
+  ]) {
+    await open(OTHER, body);
+    await focus("textarea, p, input");
+    const { field } = await read();
+    assert.deepEqual([field?.text, field?.kind], [text, kind], body);
+  }
+  await open(OTHER, `<search-box></search-box><script>
+    document.querySelector("search-box").attachShadow({ mode: "open" }).innerHTML = "<input value='Inside'>";
+    document.querySelector("search-box").shadowRoot.querySelector("input").focus();
+  </script>`);
+  assert.equal((await read()).field.text, "Inside");
+});
+
+test("the pointer says which field it's over", async () => {
+  await open(OTHER, `
+    <input aria-label="Make" style="position:fixed;left:600px;top:340px;width:80px;height:40px">
+    <label for="model" style="position:fixed;left:600px;top:500px;width:80px;height:40px">Model</label><input id="model">
+    <input disabled style="position:fixed;left:200px;top:340px;width:80px;height:40px">`);
+  const over = async (x, y) => (await act("point", { x: x / 1280, y: y / 1280 })).move_to.field?.label;
+  assert.equal(await over(0, 0), "Make");
+  assert.equal(await over(0, 160), "Model");
+  assert.equal(await over(-400, -160), undefined);
+  assert.equal(await over(200, 0), undefined);
+});
+
+test("text is typed only into the field it's for", async () => {
+  await open(OTHER, `${FIELD}<input id="other">`);
+  await focus("#price");
+  const { id } = (await read()).field;
+  await focus("#other");
+  assert.deepEqual(await act("type", { field: id, text: "BMW" }), { insert: "BMW" });
+  assert.equal(await tab.evaluate("document.activeElement.id"), "price");
+  assert.deepEqual(await act("enter", id), { press_enter: null });
+  await tab.evaluate(`document.querySelector("#price").remove()`);
+  assert.deepEqual(await act("type", { field: id, text: "BMW" }), { done: "no_field" });
+  assert.deepEqual(await act("enter", id), { done: "no_field" });
+});
+
+test("a focused frame can be typed into", async () => {
+  await open(OTHER, `<iframe sandbox srcdoc="<input>"></iframe><button>Other</button>`);
+  await focus("iframe");
+  assert.deepEqual((await read()).field, { id: "frame", label: "", text: "", kind: "frame" });
+  assert.deepEqual(await act("type", { field: "frame", text: "a" }), { insert: "a" });
+  assert.deepEqual(await act("enter", "frame"), { press_enter: null });
+  await focus("button");
+  assert.deepEqual(await act("type", { field: "frame", text: "a" }), { done: "no_field" });
+});
+
+const DROPDOWN = (options, attributes = "") => `
+  <label for="make">Make</label>
+  <select id="make" ${attributes} style="position:fixed;left:600px;top:340px;width:100px;height:40px">${options}</select>
+  <script>window.events = []; for (const type of ["input", "change"]) document.body.addEventListener(type, () => events.push(type + ":" + make.value));</script>`;
+const MAKES = "<option>Any</option><option>Audi</option><option selected>BMW</option><option disabled>Lada</option><option hidden>Saab</option>";
+const picked = () => tab.evaluate("[make.value, ...events]");
+
+test("a tap on a dropdown gives its options instead of a click", async () => {
+  await open(OTHER, DROPDOWN(MAKES));
+  const { choose } = await act("tap");
+  assert.deepEqual(choose.map(({ title }) => title), ["Make"]);
+  assert.deepEqual(choose[0].options.map(({ title, on }) => [title, on]), [["Any", false], ["Audi", false], ["BMW", true]]);
+  assert.deepEqual(await act("select", choose[0].options[1].id), { done: "done" });
+  assert.deepEqual(await picked(), ["Audi", "input:Audi", "change:Audi"]);
+});
+
+test("groups of options stay apart", async () => {
+  await open(OTHER, DROPDOWN(`<option>Any</option><optgroup label="German"><option>Audi</option></optgroup><optgroup label="Swedish"><option></option></optgroup><optgroup label="Old" disabled><option>Saab</option></optgroup>`));
+  const { choose } = await act("tap");
+  assert.deepEqual(choose.map(({ title, options }) => [title, ...options.map(({ title }) => title)]), [["Make", "Any"], ["Make · German", "Audi"], ["Make · Swedish", "–"]]);
+});
+
+test("an option that has changed since isn't chosen", async () => {
+  await open(OTHER, DROPDOWN(MAKES));
+  const { choose } = await act("tap");
+  await tab.evaluate(`make.innerHTML = "<option>Any</option><option>Volvo</option>"`);
+  assert.deepEqual(await act("select", choose[0].options[1].id), { done: "no_card" });
+  assert.deepEqual(await picked(), ["Any"]);
+});
+
+test("lists that are always open and disabled dropdowns are clicked as usual", async () => {
+  for (const attributes of ["multiple", `size="4"`, "disabled"]) {
+    await open(OTHER, DROPDOWN(MAKES, attributes));
+    assert.deepEqual(await act("tap"), { click: { x: 640, y: 360 } }, attributes);
+  }
+});
+
+const GOOGLE = "https://www.google.com/";
+const searchFor = async (text) => (await act("search", text)).navigate;
+
+test("other sites are searched with Google", async () => {
+  for (const url of [OTHER, GOOGLE]) {
+    await open(url, "<p>Text</p>");
+    assert.equal((await read()).searchable, true);
+    assert.equal(await searchFor("bmw 320d & more"), "https://www.google.com/search?q=bmw%20320d%20%26%20more");
+  }
+  await open("https://www.youtube.com/", "");
+  assert.equal(await searchFor("autoplius.lt"), "https://www.youtube.com/results?search_query=autoplius.lt");
+});
+
+test("an address is opened, and what only looks like one is searched for", async () => {
+  await open(OTHER, "<p>Text</p>");
+  for (const [text, address] of [
+    ["autoplius.lt", "https://autoplius.lt/"],
+    ["www.autoplius.lt/skelbimai?x=1", "https://www.autoplius.lt/skelbimai?x=1"],
+    ["http://example.com/", "http://example.com/"],
+    ["HTTPS://Example.com", "https://example.com/"],
+    ["example.com:8080", "https://example.com:8080/"],
+    ["http://192.168.1.5:8123/lights", "http://192.168.1.5:8123/lights"],
+  ]) {
+    assert.equal(await searchFor(text), address);
+  }
+  for (const text of ["1.9 tdi", "id.3", "golf 1.5", "1.9tdi", "bmw", "a@example.com", "javascript:alert(1)", "file:///etc/passwd", "https://", "http://bmw x5", "e.g. bmw"]) {
+    assert.equal(await searchFor(text), `https://www.google.com/search?q=${encodeURIComponent(text)}`);
+  }
+});
+
+test("Google's results have sections", async () => {
+  await open(GOOGLE, "<p>Text</p>");
+  assert.deepEqual((await read()).sections, []);
+  await open(`${GOOGLE}search?q=bmw%20x5&udm=2`, "<p>Text</p>");
+  const { sections } = await read();
+  assert.deepEqual(sections.map(({ title }) => title), ["All", "Images", "Videos", "News"]);
+  const addresses = [];
+  for (const { id } of sections) addresses.push((await act("select", id)).navigate);
+  assert.deepEqual(addresses, ["", "&udm=2", "&udm=7", "&tbm=nws"].map((rest) => `${GOOGLE}search?q=bmw%20x5${rest}`));
+});
+
+test("Google and sites without a script are best used with the touchpad", async () => {
+  for (const [url, pad] of [[GOOGLE, true], [OTHER, true], ["https://www.youtube.com/", false], [NETFLIX, false]]) {
+    await open(url, "<p>Text</p>");
+    assert.equal((await read()).pad, pad, url);
+  }
+});
+
+test("what's on Google can still be listed", async () => {
+  await open(`${GOOGLE}search?q=bmw`, `<a href="https://cars.example/">Cars</a>`);
+  assert.deepEqual(titles(await settle()), ["Cars"]);
+});
+
+test("a label around a dropdown is read without its options", async () => {
+  await open(OTHER, `<label>Make <select style="position:fixed;left:600px;top:340px;width:100px;height:40px"><option>Any</option></select></label>`);
+  assert.equal((await act("tap")).choose[0].title, "Make");
+});
+
+test("a password that's shown on the TV still stays in the page", async () => {
+  await open(OTHER, `<input type="password" value="secret">`);
+  await focus("input");
+  await read();
+  await tab.evaluate(`document.querySelector("input").type = "text"`);
+  assert.deepEqual([(await read()).field.kind, (await read()).field.text], ["password", ""]);
+  await open(OTHER, `<input autocomplete="current-password" value="secret">`);
+  await focus("input");
+  assert.equal((await read()).field.text, "");
+});
+
+test("nothing is typed into a field that can't be focused", async () => {
+  await open(OTHER, `${FIELD}<input id="other">`);
+  await focus("#price");
+  const { id } = (await read()).field;
+  await tab.evaluate(`document.querySelector("#price").style.display = "none"`);
+  await focus("#other");
+  assert.deepEqual(await act("type", { field: id, text: "1" }), { done: "no_field" });
+});
+
+test("a page that another tab covered fills the screen again", async () => {
+  await open(OTHER, "<p>Text</p>");
+  const change = async (argument) => {
+    const expression = `(${PAGE})(${JSON.stringify({ action: "fullscreen", argument })})`;
+    const { result } = await tab.command("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true });
+    return result.value;
+  };
+  await change("toggle");
+  await tab.evaluate("document.exitFullscreen()");
+  await tab.evaluate(`{
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.visibilityState;
+  }`);
+  assert.deepEqual(await change("restore"), { done: "fullscreen" });
+  await change("toggle");
 });

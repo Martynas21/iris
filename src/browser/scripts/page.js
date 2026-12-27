@@ -1,5 +1,5 @@
 // Carries out one action on the page, and returns what it found or what Iris should do next.
-({ action, argument }, sites, openScreen) => {
+({ action, argument }, sites, openScreen, fields) => {
   // How long a page gets to show something that its site's script knows.
   const PATIENCE = 2000;
   // Sites change, and what still works shouldn't break along with what doesn't.
@@ -11,6 +11,7 @@
     }
   };
   const site = sites.find((site) => site.host === location.hostname);
+  const google = sites.find((site) => site.host === "www.google.com");
   const largestVideo = () =>
     [...document.querySelectorAll("video")]
       .filter((video) => video.offsetWidth > innerWidth / 3)
@@ -86,11 +87,17 @@
     return cards.length ? { details: null, rows: [{ title: "On the TV", strip: false, cards }] } : {};
   };
 
-  // Remembers that this page has filled the screen, until it's left.
+  // Remembers that this page has filled the screen, until it's left or another tab covers it.
   const noteFullscreen = () => {
     if (window.irisFullscreen) return;
     window.irisFullscreen = true;
-    addEventListener("pagehide", () => { window.irisFullscreen = false; }, { once: true });
+    const noted = new AbortController();
+    const forget = () => {
+      window.irisFullscreen = false;
+      noted.abort();
+    };
+    addEventListener("pagehide", forget, { signal: noted.signal });
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") forget(); }, { signal: noted.signal });
   };
 
   const pointer = () => {
@@ -190,12 +197,14 @@
       return {
         url: location.href,
         fullscreen,
-        searchable: Boolean(site),
+        searchable: true,
+        pad: site?.pad ?? !site,
         sections: site?.sections.map(({ id, title }) => ({ id, title })) ?? [],
         rows: [],
         details: null,
         ...page,
         ...attempt(() => fallback(page)),
+        field: attempt(() => fields.focused()) ?? null,
         player: player && { ...player, video: undefined },
       };
     },
@@ -226,8 +235,9 @@
       const player = openPlayer();
       if (player) setAudio(player, argument);
     },
-    search: () => (site ? { navigate: site.search(argument) } : { done: "no_card" }),
+    search: () => ({ navigate: (site ?? google).search(argument) }),
     select() {
+      if (argument.startsWith("option:")) return { done: fields.choose(argument) ? "done" : "no_card" };
       const current = screen();
       if (current.owns(argument)) return current.find(argument) ?? { done: "no_card" };
       const section = site?.sections.find((section) => section.id === argument);
@@ -255,15 +265,20 @@
       const at = pointer();
       at.x = clamp(at.x + argument.x * innerWidth, innerWidth - 1);
       at.y = clamp(at.y + argument.y * innerWidth, innerHeight - 1);
-      return { move_to: pointer() };
+      return { move_to: { ...pointer(), field: attempt(() => fields.at(at)) ?? null } };
     },
     tap() {
+      const choices = attempt(() => fields.choicesAt(pointer()));
+      if (choices) return { choose: choices };
       window.irisRefusal = new Promise((resolve) => {
         const options = { once: true, signal: AbortSignal.timeout(1000) };
         document.addEventListener("fullscreenerror", ({ target }) => resolve(target), options);
       });
       return { click: pointer() };
     },
+    get_field: () => fields.focused(),
+    type: () => (fields.focus(argument.field) ? { insert: argument.text } : { done: "no_field" }),
+    enter: () => (fields.focus(argument) ? { press_enter: null } : { done: "no_field" }),
     async fullscreen() {
       let element = document.documentElement;
       if (argument === "retry") {

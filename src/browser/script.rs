@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::audio::Audio;
-use crate::protocol::Status;
+use crate::protocol::{Field, Menu, Status};
 
 const SCRIPT: &str = concat!(
     "(request) => (",
@@ -14,8 +14,12 @@ const SCRIPT: &str = concat!(
     include_str!("scripts/youtube.js"),
     ",",
     include_str!("scripts/netflix.js"),
+    ",",
+    include_str!("scripts/google.js"),
     "],",
     include_str!("scripts/screen.js"),
+    ",",
+    include_str!("scripts/fields.js"),
     ")"
 );
 
@@ -51,6 +55,15 @@ pub enum PageAction {
     /// Turns the wheel under the pointer, by a fraction of the screen's height.
     Wheel(f64),
     Fullscreen(FullscreenChange),
+    /// Describes the focused field.
+    GetField,
+    /// Gets a field ready for its text to be replaced.
+    Type {
+        field: String,
+        text: String,
+    },
+    /// Gets a field ready for the Enter key.
+    Enter(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -96,9 +109,27 @@ impl fmt::Display for PageAction {
 pub enum Reaction {
     Done(Status),
     Navigate(String),
-    MoveTo { x: f64, y: f64 },
-    Click { x: f64, y: f64 },
-    Wheel { x: f64, y: f64, by: f64 },
+    MoveTo {
+        x: f64,
+        y: f64,
+        /// The one under the pointer.
+        #[serde(default)]
+        field: Option<Field>,
+    },
+    Click {
+        x: f64,
+        y: f64,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        by: f64,
+    },
+    /// Replaces the focused field's text.
+    Insert(String),
+    PressEnter,
+    /// The tap was on a dropdown, whose options these are.
+    Choose(Vec<Menu>),
 }
 
 #[cfg(test)]

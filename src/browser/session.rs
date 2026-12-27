@@ -12,12 +12,13 @@ use tokio::{
     sync::Mutex,
     time::{sleep, timeout},
 };
+use url::Url;
 
 use super::{
     audio::{Audio, VolumeChange},
     devtools::{
         Connection, CreatedTarget, DevTools, Evaluated, Navigated, NavigationHistory, Processes,
-        TargetId, Targets,
+        TargetId, TargetInfo, Targets,
     },
     glide::Glide,
     script::{FullscreenChange, PageAction, Reaction},
@@ -25,7 +26,7 @@ use super::{
 use crate::{
     config::Config,
     platform,
-    protocol::{Page, Status},
+    protocol::{Field, Outcome, Page, Status},
 };
 
 /// How long the home page's scripts get. Its closing animation takes 900 ms.
@@ -34,6 +35,9 @@ const HOME_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long a tap or a resumed video waits for the page to fill the screen.
 const FILL_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long a tap waits to hear which field it led to. A page that's still loading can't say.
+const FIELD_TIMEOUT: Duration = Duration::from_secs(1);
+
 #[derive(Debug)]
 struct Tab {
     id: TargetId,
@@ -41,18 +45,31 @@ struct Tab {
     connection: Option<Connection>,
 }
 
+impl Tab {
+    fn new(id: TargetId) -> Self {
+        Self {
+            id,
+            connection: None,
+        }
+    }
+}
+
 /// The browser tab that's shown on the TV.
 #[derive(Debug)]
 pub struct Session {
     devtools: DevTools,
     home_url: String,
-    tab: Mutex<Tab>,
+    /// Iris's own tab, and then those that pages opened, each from the one before. The last one is
+    /// on the TV. There's always at least one.
+    tabs: Mutex<Vec<Tab>>,
     glide: Glide,
     /// How many times a page has been asked for, so that a waiting `open` can tell it's out of date.
     navigations: AtomicU64,
     /// The volume last set from a phone, to carry over to other pages.
     audio: Mutex<Option<Audio>>,
     fullscreen: Mutex<Fullscreen>,
+    /// Held from finding a field until its text is in, so that two texts don't mix.
+    typing: Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -115,31 +132,26 @@ impl Session {
         let browser = devtools.browser().await?;
         let tab = create_tab(&browser, &home_url).await?;
         for restored in tabs(&browser).await? {
-            if restored == tab {
-                continue;
-            }
-            let params = json!({ "targetId": restored });
-            if let Err(error) = browser.run("Target.closeTarget", params).await {
-                eprintln!("could not close a restored tab: {error:#}");
+            if restored.target_id != tab {
+                close_tab(&browser, &restored.target_id).await;
             }
         }
         Ok(Self {
             devtools,
             home_url,
-            tab: Mutex::new(Tab {
-                id: tab,
-                connection: None,
-            }),
+            tabs: Mutex::new(vec![Tab::new(tab)]),
             glide: Glide::default(),
             navigations: AtomicU64::new(0),
             audio: Mutex::new(None),
             fullscreen: Mutex::new(Fullscreen::default()),
+            typing: Mutex::new(()),
         })
     }
 
     /// Opens an app. The home page first plays its closing animation.
     pub async fn open(&self, url: &str) -> Result<Status> {
         let navigation = self.start_navigation();
+        self.close_new_tabs().await?;
         // The app opens even if the animation fails.
         let _ = self.run_on_home("closeIris()").await;
         self.load(url, navigation).await
@@ -148,6 +160,7 @@ impl Session {
     /// Shows the home page. One that's already there isn't reloaded, so its picture carries on.
     pub async fn home(&self) -> Result<Status> {
         let navigation = self.start_navigation();
+        self.close_new_tabs().await?;
         self.connect()
             .await?
             .run("Page.stopLoading", json!({}))
@@ -168,7 +181,7 @@ impl Session {
         if let Some(entry) = previous_entry(&history, &self.home_url) {
             let params = json!({ "entryId": entry });
             tab.run("Page.navigateToHistoryEntry", params).await?;
-        } else {
+        } else if !self.close_newest_tab().await? {
             // An app may have been about to open, leaving the home page closing.
             self.reopen_home().await;
         }
@@ -190,6 +203,8 @@ impl Session {
 
     /// Describes the page for the phones. Also restores the remembered volume on a new page.
     pub async fn read_page(&self) -> Result<Page> {
+        // If the browser can't be reached, reading the page fails too, and says why.
+        let _ = self.follow_new_tab().await;
         let remembered = *self.audio.lock().await;
         let mut page: Page = self.run_action(&PageAction::Read(remembered)).await?;
         page.home = page.url == self.home_url;
@@ -252,7 +267,10 @@ impl Session {
     }
 
     async fn bring_to_front(&self) -> Result<()> {
-        let id = self.tab.lock().await.id.clone();
+        let id = {
+            let tabs = self.tabs.lock().await;
+            tabs.last().context("there is no tab")?.id.clone()
+        };
         let browser = self.devtools.browser().await?;
         let params = json!({ "targetId": id });
         browser.run("Target.activateTarget", params).await?;
@@ -267,7 +285,32 @@ impl Session {
     }
 
     /// Has the page do something, and does what the page leaves to Iris.
-    pub async fn act(&self, action: &PageAction) -> Result<Status> {
+    pub async fn act(&self, action: &PageAction) -> Result<Outcome> {
+        let mut outcome = self.carry_out(action).await?;
+        if matches!(
+            action,
+            PageAction::Tap | PageAction::Select(_) | PageAction::Enter(_)
+        ) {
+            // One that's missed now is found when the page is next read.
+            let _ = self.follow_new_tab().await;
+        }
+        if *action == PageAction::Tap && outcome.menus.is_empty() {
+            let focused = self.run_action::<Option<Field>>(&PageAction::GetField);
+            // The tap itself has worked, even if the page is leaving and can't answer.
+            outcome.field = timeout(FIELD_TIMEOUT, focused)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+        }
+        Ok(outcome)
+    }
+
+    async fn carry_out(&self, action: &PageAction) -> Result<Outcome> {
+        let _typing = match action {
+            PageAction::Type { .. } | PageAction::Enter(_) => Some(self.typing.lock().await),
+            _ => None,
+        };
         let navigation = self.navigations.load(Ordering::Relaxed);
         match self.run_action(action).await? {
             Reaction::Done(status) => {
@@ -276,7 +319,7 @@ impl Session {
                     let fill = self.decide_fullscreen(FullscreenChange::Fill);
                     let _ = timeout(FILL_TIMEOUT, fill).await;
                 }
-                return Ok(status);
+                return Ok(status.into());
             }
             Reaction::Navigate(url) => {
                 self.glide.stop();
@@ -289,13 +332,17 @@ impl Session {
                     Ordering::Relaxed,
                 );
                 return match is_latest {
-                    Ok(_) => self.load(&url, next).await,
-                    Err(_) => Ok(Status::Done),
+                    Ok(_) => self.load(&url, next).await.map(Outcome::from),
+                    Err(_) => Ok(Status::Done.into()),
                 };
             }
-            Reaction::MoveTo { x, y } => {
+            Reaction::MoveTo { x, y, field } => {
                 self.send_mouse([json!({ "type": "mouseMoved", "x": x, "y": y })])
                     .await?;
+                return Ok(Outcome {
+                    field,
+                    ..Status::Done.into()
+                });
             }
             Reaction::Click { x, y } => {
                 // Or the page would move away under the pointer.
@@ -316,8 +363,39 @@ impl Session {
             Reaction::Wheel { x, y, by } => {
                 self.glide.push(self.connect().await?, x, y, by);
             }
+            Reaction::Choose(menus) => {
+                return Ok(Outcome {
+                    menus,
+                    ..Status::Done.into()
+                });
+            }
+            Reaction::Insert(text) => self.replace_text(&text).await?,
+            Reaction::PressEnter => {
+                let key = |kind| json!({ "type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 });
+                let mut down = key("keyDown");
+                // Without this, forms aren't sent.
+                down["text"] = "\r".into();
+                let tab = self.connect().await?;
+                for event in [down, key("keyUp")] {
+                    tab.run("Input.dispatchKeyEvent", event).await?;
+                }
+            }
         }
-        Ok(Status::Done)
+        Ok(Status::Done.into())
+    }
+
+    /// Replaces the text of whatever is focused, even inside another site's frame.
+    async fn replace_text(&self, text: &str) -> Result<()> {
+        let tab = self.connect().await?;
+        let edit = |command| json!({ "type": "rawKeyDown", "commands": [command] });
+        tab.run("Input.dispatchKeyEvent", edit("selectAll")).await?;
+        if text.is_empty() {
+            // Inserting nothing would leave the old text.
+            tab.run("Input.dispatchKeyEvent", edit("deleteBackward"))
+                .await
+        } else {
+            tab.run("Input.insertText", json!({ "text": text })).await
+        }
     }
 
     async fn send_mouse(&self, events: impl IntoIterator<Item = Value>) -> Result<()> {
@@ -372,10 +450,84 @@ impl Session {
         evaluate(&tab, &action.to_string(), action.needs_user()).await
     }
 
-    /// Connects to the TV's tab, or to a new one if it was closed.
+    /// Moves on to a tab that was opened by the one on the TV.
+    async fn follow_new_tab(&self) -> Result<()> {
+        // Held throughout, so that no tab is followed twice.
+        let mut open = self.tabs.lock().await;
+        let browser = self.devtools.browser().await?;
+        let all = tabs(&browser).await?;
+        let mut new = opened_by(&open, &all);
+        let current = open.last().map(|tab| &tab.id);
+        let site = all
+            .iter()
+            .find(|tab| Some(&tab.target_id) == current)
+            .and_then(site_of);
+        let is_next = |tab: &&TargetInfo| tab.opener_id.as_ref() == current;
+        // Of several, the others are mostly adverts.
+        let followed = new
+            .iter()
+            .position(|tab| is_next(tab) && site.is_some() && site_of(tab) == site)
+            .or_else(|| new.iter().position(is_next))
+            .map(|index| new.remove(index));
+        if let Some(followed) = followed {
+            self.glide.stop();
+            open.push(Tab::new(followed.target_id.clone()));
+        }
+        // Otherwise, going back would lead to these, or they'd cover the one on the TV.
+        if !new.is_empty() {
+            for other in new {
+                close_tab(&browser, &other.target_id).await;
+            }
+            if let Some(tab) = open.last() {
+                activate_tab(&browser, &tab.id).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns to the tab that opened the one on the TV. False if that's Iris's own.
+    async fn close_newest_tab(&self) -> Result<bool> {
+        let mut open = self.tabs.lock().await;
+        if open.len() < 2 {
+            return Ok(false);
+        }
+        let left = open.len() - 1;
+        self.keep_tabs(&mut open, left).await?;
+        Ok(true)
+    }
+
+    /// Leaves only Iris's own tab.
+    async fn close_new_tabs(&self) -> Result<()> {
+        let mut open = self.tabs.lock().await;
+        self.keep_tabs(&mut open, 1).await
+    }
+
+    /// Closes all but this many of the oldest tabs, and any that weren't followed. Shows the last one
+    /// that's left.
+    async fn keep_tabs(&self, open: &mut Vec<Tab>, count: usize) -> Result<()> {
+        let browser = self.devtools.browser().await?;
+        let all = tabs(&browser).await?;
+        let mut closing: Vec<_> = opened_by(open, &all)
+            .into_iter()
+            .map(|tab| tab.target_id.clone())
+            .collect();
+        closing.extend(open.drain(count..).map(|tab| tab.id));
+        for id in &closing {
+            close_tab(&browser, id).await;
+        }
+        if !closing.is_empty()
+            && let Some(tab) = open.last()
+        {
+            activate_tab(&browser, &tab.id).await;
+        }
+        Ok(())
+    }
+
+    /// Connects to the tab on the TV. If it was closed, that's the one that opened it, or a new one.
     async fn connect(&self) -> Result<Connection> {
         // Held until there's a connection, so that only one tab is opened.
-        let mut tab = self.tab.lock().await;
+        let mut open = self.tabs.lock().await;
+        let tab = open.last_mut().context("there is no tab")?;
         if let Some(connection) = &tab.connection
             && !connection.is_closed()
         {
@@ -389,9 +541,17 @@ impl Session {
                 .browser()
                 .await
                 .context("could not reach the TV browser; restart Iris")?;
-            if !tabs(&browser).await?.contains(&tab.id) {
-                tab.id = create_tab(&browser, &self.home_url).await?;
+            let left = tabs(&browser).await?;
+            let newest = open.last().map(|tab| tab.id.clone());
+            open.retain(|tab| left.iter().any(|other| other.target_id == tab.id));
+            if open.is_empty() {
+                open.push(Tab::new(create_tab(&browser, &self.home_url).await?));
+            } else if open.last().map(|tab| &tab.id) != newest.as_ref()
+                && let Some(tab) = open.last()
+            {
+                activate_tab(&browser, &tab.id).await;
             }
+            let tab = open.last().context("there is no tab")?;
             self.devtools.tab(&tab.id).await?
         };
         // Lets the page's script send the sound to the TV. It lasts as long as the connection.
@@ -399,6 +559,7 @@ impl Session {
         if let Err(error) = connection.run("Browser.setPermission", params).await {
             eprintln!("could not choose where the sound plays: {error:#}");
         }
+        let tab = open.last_mut().context("there is no tab")?;
         tab.connection = Some(connection.clone());
         Ok(connection)
     }
@@ -436,23 +597,47 @@ fn previous_entry(history: &NavigationHistory, home_url: &str) -> Option<i64> {
 async fn create_tab(browser: &Connection, url: &str) -> Result<TargetId> {
     let params = json!({ "url": url, "newWindow": true, "background": true });
     let created: CreatedTarget = browser.call("Target.createTarget", params).await?;
-    // Opera GX adds its own pinned tab to new windows and selects that instead. A failure here
-    // mustn't lose track of the tab, or each attempt would open another.
-    let params = json!({ "targetId": created.target_id });
-    if let Err(error) = browser.run("Target.activateTarget", params).await {
-        eprintln!("could not bring the TV's tab to the front: {error:#}");
-    }
+    // Opera GX adds its own pinned tab to new windows and selects that instead.
+    activate_tab(browser, &created.target_id).await;
     Ok(created.target_id)
 }
 
-async fn tabs(browser: &Connection) -> Result<Vec<TargetId>> {
+/// A failure here mustn't lose track of the tab, or each attempt would open another.
+async fn activate_tab(browser: &Connection, id: &TargetId) {
+    let params = json!({ "targetId": id });
+    if let Err(error) = browser.run("Target.activateTarget", params).await {
+        eprintln!("could not bring the TV's tab to the front: {error:#}");
+    }
+}
+
+async fn close_tab(browser: &Connection, id: &TargetId) {
+    let params = json!({ "targetId": id });
+    if let Err(error) = browser.run("Target.closeTarget", params).await {
+        eprintln!("could not close a tab: {error:#}");
+    }
+}
+
+/// The tabs that were opened by these, but aren't among them.
+fn opened_by<'a>(open: &[Tab], all: &'a [TargetInfo]) -> Vec<&'a TargetInfo> {
+    let is_open = |id: &TargetId| open.iter().any(|tab| tab.id == *id);
+    all.iter()
+        .filter(|tab| !is_open(&tab.target_id) && tab.opener_id.as_ref().is_some_and(is_open))
+        .collect()
+}
+
+/// The end of the host's name, which is usually the same all over a site.
+fn site_of(tab: &TargetInfo) -> Option<String> {
+    let url = Url::parse(&tab.url).ok()?;
+    let mut parts: Vec<_> = url.host_str()?.rsplit('.').take(2).collect();
+    parts.reverse();
+    Some(parts.join("."))
+}
+
+async fn tabs(browser: &Connection) -> Result<Vec<TargetInfo>> {
     let targets: Targets = browser.call("Target.getTargets", json!({})).await?;
-    Ok(targets
-        .target_infos
-        .into_iter()
-        .filter(|target| target.kind == "page")
-        .map(|target| target.target_id)
-        .collect())
+    let mut tabs = targets.target_infos;
+    tabs.retain(|target| target.kind == "page");
+    Ok(tabs)
 }
 
 #[cfg(test)]

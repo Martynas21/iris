@@ -84,33 +84,40 @@ pub async fn command(
     Json(command): Json<TvCommand>,
 ) -> Result<Json<Outcome>> {
     // A task of its own finishes even if the phone disconnects, so no command stops halfway.
-    let status = task::spawn(async move { carry_out(&state, command).await }).await??;
-    Ok(Json(Outcome { status }))
+    let outcome = task::spawn(async move { carry_out(&state, command).await }).await??;
+    Ok(Json(outcome))
 }
 
-async fn carry_out(state: &AppState, command: TvCommand) -> Result<Status> {
+async fn carry_out(state: &AppState, command: TvCommand) -> Result<Outcome> {
     let session = session(state)?;
     let action = match command {
-        TvCommand::Home => return Ok(session.home().await?),
-        TvCommand::Back => return Ok(session.back().await?),
-        TvCommand::VolumeUp => return Ok(session.change_volume(VolumeChange::Up).await?),
-        TvCommand::VolumeDown => return Ok(session.change_volume(VolumeChange::Down).await?),
-        TvCommand::SetVolume { level } => {
-            return Ok(session.change_volume(VolumeChange::To(level)).await?);
+        TvCommand::Home => return Ok(session.home().await?.into()),
+        TvCommand::Back => return Ok(session.back().await?.into()),
+        TvCommand::VolumeUp => return Ok(session.change_volume(VolumeChange::Up).await?.into()),
+        TvCommand::VolumeDown => {
+            return Ok(session.change_volume(VolumeChange::Down).await?.into());
         }
-        TvCommand::Mute => return Ok(session.change_volume(VolumeChange::ToggleMute).await?),
+        TvCommand::SetVolume { level } => {
+            return Ok(session.change_volume(VolumeChange::To(level)).await?.into());
+        }
+        TvCommand::Mute => {
+            return Ok(session
+                .change_volume(VolumeChange::ToggleMute)
+                .await?
+                .into());
+        }
         TvCommand::Open { tile } => {
             let Some(tile) = state.config.tile(&tile) else {
                 return Err(Error::NoTile(tile));
             };
-            return Ok(session.open(tile.url.as_str()).await?);
+            return Ok(session.open(tile.url.as_str()).await?.into());
         }
         TvCommand::ShowPairing => {
             // The home page always has the code on it.
             session.home().await?;
-            return Ok(Status::PairingShown);
+            return Ok(Status::PairingShown.into());
         }
-        TvCommand::Fullscreen => return Ok(session.toggle_fullscreen().await?),
+        TvCommand::Fullscreen => return Ok(session.toggle_fullscreen().await?.into()),
         TvCommand::PlayPause => PageAction::Toggle,
         TvCommand::Select { card } => PageAction::Select(card),
         TvCommand::ScrollTo {
@@ -128,6 +135,8 @@ async fn carry_out(state: &AppState, command: TvCommand) -> Result<Status> {
         TvCommand::Point { x, y } => PageAction::Point { x, y },
         TvCommand::Tap => PageAction::Tap,
         TvCommand::Scroll { by } => PageAction::Wheel(by),
+        TvCommand::Type { field, text } => PageAction::Type { field, text },
+        TvCommand::Enter { field } => PageAction::Enter(field),
     };
     Ok(session.act(&action).await?)
 }

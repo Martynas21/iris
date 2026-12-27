@@ -30,7 +30,7 @@ pub async fn send(server_port: u16, command: &TvCommand) -> Result<Status> {
     if !response.status().is_success() {
         bail!("{}", response.text().await?);
     }
-    let Outcome { status } = response.json().await?;
+    let Outcome { status, .. } = response.json().await?;
     Ok(status)
 }
 

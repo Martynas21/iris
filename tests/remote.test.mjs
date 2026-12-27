@@ -105,6 +105,8 @@ afterEach(async () => {
 // Opens the remote in a tab like a phone's, while the TV shows a page.
 async function open(page, prepare) {
   iris.shown = page;
+  // Or an earlier tab's would count as this one's.
+  iris.reads = 0;
   prepare?.();
   tab = await chrome.openTab();
   await tab.resize({ width: 390, height: 844, mobile: true });
@@ -474,7 +476,6 @@ test("a drag that starts on a picture doesn't pick the picture up", async () => 
   await open({ ...BROWSE, rows: pictured });
   await drag("#rows img");
   await tab.close();
-  iris.reads = 0;
   await open({ ...DETAILS, details: { ...DETAILS.details, image } });
   await drag("#details img");
 });

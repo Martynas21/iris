@@ -115,13 +115,17 @@
     });
   };
 
-  const scrolls = () => {
-    let area = elementAt(middle);
+  // The nearest area around an element that scrolls up and down.
+  const areaAround = (element) => {
     const canScroll = (element) =>
       element === document.scrollingElement
         ? element.scrollHeight > innerHeight + 1 && [element, document.body].every((outer) => getComputedStyle(outer).overflowY !== "hidden")
         : element.scrollHeight > element.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(element).overflowY);
-    while (area && !canScroll(area)) area = parentOf(area);
+    while (element && !canScroll(element)) element = parentOf(element);
+    return element;
+  };
+  const scrolls = () => {
+    const area = areaAround(elementAt(middle));
     if (!area) return [];
     const height = area === document.scrollingElement ? innerHeight : area.clientHeight;
     const scroll = (title, by) => ({
@@ -137,6 +141,7 @@
   const items = () => [...buttons(), ...scrolls()];
   return {
     isBlocked,
+    areaAround,
     owns: (id) => id.startsWith(PREFIX),
     cards: () => items().map(({ card }) => card),
     find: (id) => items().find(({ card }) => card.id === id)?.reaction,

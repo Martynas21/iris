@@ -25,8 +25,13 @@ pub enum TvCommand {
     Select {
         card: String,
     },
+    /// Scrolls to a place between two cards, or past the last one.
     ScrollTo {
         card: String,
+        next: Option<String>,
+        /// How far from the start of one to the start of the other, from 0 to 1.
+        #[serde(default)]
+        progress: f64,
     },
     Search {
         query: String,

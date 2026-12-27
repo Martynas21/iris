@@ -2,6 +2,7 @@
 
 mod audio;
 mod devtools;
+mod glide;
 mod script;
 mod session;
 

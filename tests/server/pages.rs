@@ -5,7 +5,7 @@ use iris::protocol::TvCommand;
 use qrcode::{QrCode, render::svg};
 use serde_json::{Value, json};
 
-use crate::iris::{Iris, LOCALHOST, MAC, PHONE, text};
+use crate::iris::{Iris, LOCALHOST, MAC, NETWORK_HOST, PHONE, text};
 
 #[tokio::test]
 async fn pages_show_tiles_with_escaped_names_and_cannot_be_framed() {
@@ -22,7 +22,7 @@ async fn pages_show_tiles_with_escaped_names_and_cannot_be_framed() {
 }
 
 #[tokio::test]
-async fn the_tv_page_has_the_theme_and_the_locale_if_it_is_known() {
+async fn pages_have_the_theme_and_the_tv_page_the_locale_if_it_is_known() {
     let iris = Iris::new();
     let html = text(iris.get(MAC, LOCALHOST, "/tv").await).await;
     assert!(html.contains(r#"data-theme="hills""#));
@@ -34,6 +34,11 @@ async fn the_tv_page_has_the_theme_and_the_locale_if_it_is_known() {
     let html = text(iris.get(MAC, LOCALHOST, "/tv").await).await;
     assert!(html.contains(r#"data-theme="sea""#));
     assert!(html.contains(r#"data-locale="en-GB""#));
+    // The remote, and the form to pair.
+    for (from, host) in [(MAC, LOCALHOST), (PHONE, NETWORK_HOST)] {
+        let html = text(iris.get(from, host, "/rc").await).await;
+        assert!(html.contains(r#"data-theme="sea""#), "{host}");
+    }
 }
 
 /// The values of an attribute in a page.
@@ -65,6 +70,8 @@ async fn the_files_that_pages_load_exist() {
             };
             assert_eq!(response.headers()[header::CONTENT_TYPE], kind, "{path}");
             let script = text(response).await;
+            let elsewhere = script.split(r#"from "/"#).skip(1);
+            paths.extend(elsewhere.map(|rest| format!("/{}", rest.split_once('"').unwrap().0)));
             let imports = script.split(r#"from "./"#).skip(1);
             paths.extend(imports.map(|rest| {
                 let (name, _) = rest.split_once('"').unwrap();

@@ -10,7 +10,7 @@ export async function renderTemplate(name, { tiles = [], ...values }) {
     Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{{ ${name} }}`, () => value), text);
   const html = template
     .replace(/{% if let Some\((\w+)\) = \1 %}(.*?){% endif %}/gs, (_, name, text) => (values[name] ? text : ""))
-    .replace(/{% for tile in tiles %}(.*?){% endfor %}/gs, (_, row) => tiles.map((name) => fill(row, { "tile.name": name })).join(""));
+    .replace(/{% for tile in tiles %}(.*?){% endfor %}/gs, (_, row) => tiles.map((name) => fill(row, { "tile.name": name, "tile.url": `https://www.${name.toLowerCase()}.com/` })).join(""));
   const filled = fill(html, values);
   const left = filled.match(/{[%{].*/);
   if (left) throw new Error(`the tests can't fill in ${left[0]} in templates/${name}`);

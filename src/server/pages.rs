@@ -28,12 +28,15 @@ struct TvPage<'a> {
 
 #[derive(Template)]
 #[template(path = "pair.html")]
-struct PairPage;
+struct PairPage {
+    theme: Theme,
+}
 
 #[derive(Template)]
 #[template(path = "rc.html")]
 struct RemotePage<'a> {
     tiles: &'a [Tile],
+    theme: Theme,
 }
 
 pub async fn tv(_: ThisComputer, State(state): State<Arc<AppState>>) -> Result<Html<String>> {
@@ -47,11 +50,12 @@ pub async fn tv(_: ThisComputer, State(state): State<Arc<AppState>>) -> Result<H
 
 /// The remote control, or the form to pair a phone that isn't yet.
 pub async fn remote(visitor: Visitor, State(state): State<Arc<AppState>>) -> Result<Html<String>> {
+    let theme = state.config.theme;
     let html = if visitor.is_trusted {
         let tiles = &state.config.tiles;
-        RemotePage { tiles }.render()?
+        RemotePage { tiles, theme }.render()?
     } else {
-        PairPage.render()?
+        PairPage { theme }.render()?
     };
     Ok(Html(html))
 }
@@ -69,9 +73,12 @@ macro_rules! asset {
 /// The files in `static`, with nothing secret in them.
 const ASSETS: &[(&str, &str, &str)] = &[
     asset!("remote/api.js", "text/javascript"),
-    asset!("remote/player.js", "text/javascript"),
+    asset!("remote/cards.js", "text/javascript"),
+    asset!("remote/landscape.js", "text/javascript"),
+    asset!("remote/opening.js", "text/javascript"),
     asset!("remote/remote.css", "text/css"),
     asset!("remote/remote.js", "text/javascript"),
+    asset!("remote/scene.js", "text/javascript"),
     asset!("remote/touchpad.js", "text/javascript"),
     asset!("remote/view.js", "text/javascript"),
     asset!("tv/day.js", "text/javascript"),

@@ -9,6 +9,7 @@ const LOUDEST: u8 = 100;
 pub enum VolumeChange {
     Up,
     Down,
+    To(u8),
     ToggleMute,
 }
 
@@ -20,7 +21,7 @@ pub struct Audio {
 }
 
 impl Audio {
-    /// Turning the volume up also unmutes. Turning it down doesn't.
+    /// Turning the volume up or choosing a level also unmutes. Turning it down doesn't.
     pub fn after(self, change: VolumeChange) -> Self {
         match change {
             VolumeChange::Up => Self {
@@ -30,6 +31,10 @@ impl Audio {
             VolumeChange::Down => Self {
                 level: self.level.saturating_sub(STEP),
                 ..self
+            },
+            VolumeChange::To(level) => Self {
+                level: level.min(LOUDEST),
+                muted: false,
             },
             VolumeChange::ToggleMute => Self {
                 muted: !self.muted,
@@ -62,6 +67,8 @@ mod tests {
             (100, VolumeChange::Up, 100),
             (5, VolumeChange::Down, 0),
             (0, VolumeChange::Down, 0),
+            (50, VolumeChange::To(37), 37),
+            (50, VolumeChange::To(255), 100),
         ] {
             let muted = false;
             let audio = Audio { level, muted }.after(change);
@@ -79,6 +86,7 @@ mod tests {
         assert!(muted.muted);
         assert_eq!(muted.after(VolumeChange::ToggleMute), audio);
         assert!(!muted.after(VolumeChange::Up).muted);
+        assert!(!muted.after(VolumeChange::To(40)).muted);
         assert!(muted.after(VolumeChange::Down).muted);
     }
 }

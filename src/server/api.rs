@@ -95,6 +95,9 @@ async fn carry_out(state: &AppState, command: TvCommand) -> Result<Status> {
         TvCommand::Back => return Ok(session.back().await?),
         TvCommand::VolumeUp => return Ok(session.change_volume(VolumeChange::Up).await?),
         TvCommand::VolumeDown => return Ok(session.change_volume(VolumeChange::Down).await?),
+        TvCommand::SetVolume { level } => {
+            return Ok(session.change_volume(VolumeChange::To(level)).await?);
+        }
         TvCommand::Mute => return Ok(session.change_volume(VolumeChange::ToggleMute).await?),
         TvCommand::Open { tile } => {
             let Some(tile) = state.config.tile(&tile) else {

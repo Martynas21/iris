@@ -59,7 +59,7 @@ async function until(isTrue) {
 const json = (value, status = 200) => ({ status, body: JSON.stringify(value) });
 
 before(async () => {
-  const html = await renderTemplate("rc.html", { tiles: ["Netflix", "YouTube"] });
+  const html = await renderTemplate("rc.html", { tiles: ["Netflix", "YouTube"], theme: "hills" });
   server = createServer(async (request, response) => {
     const current = iris;
     const reply = ({ status, body }, type = "application/json") => response.writeHead(status, { "content-type": type }).end(body);
@@ -67,12 +67,14 @@ before(async () => {
       current.loads++;
       reply({ status: 200, body: html }, "text/html");
     } else if (request.url === "/api/page") {
-      reply(await current.page());
+      const answer = await current.page();
+      current.reads++;
+      reply(answer);
     } else if (request.url === "/api/command") {
       const command = JSON.parse((await request.toArray()).join(""));
       current.commands.push(command);
       reply(await current.command(command));
-    } else if (request.url.startsWith("/remote/")) {
+    } else if (/^\/(remote|tv)\//.test(request.url)) {
       reply({ status: 200, body: await readAsset(request.url) }, assetType(request.url));
     } else {
       reply({ status: 404 });
@@ -91,7 +93,7 @@ after(async () => {
 });
 
 beforeEach(() => {
-  iris = { shown: HOME, loads: 0, commands: [], page: () => json(iris.shown), command: () => json({ status: "done" }) };
+  iris = { shown: HOME, loads: 0, reads: 0, commands: [], page: () => json(iris.shown), command: () => json({ status: "done" }) };
 });
 
 // An open remote would keep asking for the page during the next test.
@@ -101,13 +103,16 @@ afterEach(async () => {
 });
 
 // Opens the remote in a tab like a phone's, while the TV shows a page.
-async function open(page) {
+async function open(page, prepare) {
   iris.shown = page;
+  prepare?.();
   tab = await chrome.openTab();
   await tab.resize({ width: 390, height: 844, mobile: true });
   await tab.command("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
   await tab.command("Page.navigate", { url: address });
-  await see(() => document.querySelector(":is(#tiles, #search, #player, #details):not([hidden])"));
+  if (!prepare) await until(() => iris.reads);
+  // The home page looks the same before the TV has answered.
+  if (!page.home) await see(() => document.querySelector("#bar").checkVisibility());
 }
 
 async function see(fn, ...args) {
@@ -130,24 +135,72 @@ async function sent(count = 1) {
 
 test("the home page offers the tiles", async () => {
   await open(HOME);
-  assert.deepEqual(await names("#tiles button"), ["Netflix", "YouTube"]);
-  for (const selector of ["#search", "#player", "#details", ".transport", ".places"]) assert.equal(await isShown(selector), false, selector);
+  assert.deepEqual(await names("#home button"), ["Netflix", "YouTube"]);
+  for (const selector of ["#where", "#player", "#details", "#bar"]) assert.equal(await isShown(selector), false, selector);
+});
+
+test("an app opens through the iris, which waits until there's something to show", async () => {
+  await open(HOME);
   iris.command = () => json({ status: "opened" });
-  await press("#tiles button");
+  await press("#home button");
   assert.deepEqual(await sent(), [{ command: "open", tile: "Netflix" }]);
-  await see(hasText, "#status", "Opened");
+  assert.equal(await text("#iris p"), "Opening Netflix");
+  // The TV still shows its home page, and then an app that hasn't listed anything.
+  await pause(1500);
+  iris.shown = { ...BROWSE, rows: [] };
+  await pause(1500);
+  assert.equal(await tab.run(() => document.querySelector("#iris").className), "closing");
+  iris.shown = BROWSE;
+  await see(() => document.querySelector("#iris").hidden);
+  assert.equal(await isShown("#rows"), true);
+});
+
+test("an app can be opened before the TV has said anything", async () => {
+  let release;
+  await open(HOME, () => {
+    iris.page = () => {
+      iris.page = () => json(iris.shown);
+      return new Promise((resolve) => { release = () => resolve(json(HOME)); });
+    };
+  });
+  await until(() => release);
+  await press("#home button");
+  await sent();
+  release();
+  await pause(1500);
+  assert.equal(await tab.run(() => document.querySelector("#iris").className), "closing");
+  iris.shown = BROWSE;
+  await see(() => document.querySelector("#iris").hidden);
+  assert.equal(await isShown("#rows"), true);
+});
+
+test("home shows at once, and stays while the TV gets there", async () => {
+  await open(WATCH);
+  let release;
+  iris.command = () => new Promise((resolve) => { release = () => resolve(json({ status: "opened" })); });
+  await press("#bar [data-command=home]");
+  assert.equal(await isShown("#home"), true);
+  await until(() => release);
+  await pause(1500);
+  assert.equal(await isShown("#home"), true);
+  iris.shown = HOME;
+  release();
+  await pause(1200);
+  assert.equal(await isShown("#home"), true);
+  assert.equal(await isShown("#player"), false);
 });
 
 test("a site can be browsed and searched", async () => {
   await open(BROWSE);
   await see(() => document.querySelectorAll(".cards button").length === 48);
   assert.deepEqual(await names("#rows h2"), ["Popular", "New"]);
-  assert.equal(await isShown("#tiles"), false);
+  assert.equal(await isShown("#home"), false);
   await press("#sections button");
   await press(".cards button:nth-child(2)");
+  await press("#find");
   await tab.run(() => {
     document.querySelector("#search input").value = " a film ";
-    document.querySelector("#search").requestSubmit();
+    document.querySelector("#search form").requestSubmit();
   });
   await sent(3);
   assert.deepEqual((await sent()).map(({ card, query }) => card ?? query).sort(), ["Film:1", "a film", "section:series"]);
@@ -157,7 +210,7 @@ test("details show what can be done with a film", async () => {
   await open(DETAILS);
   assert.equal(await text("#details h1"), "A film");
   assert.equal(await text("#details p"), "Things happen.");
-  assert.equal(await isShown("#search"), false);
+  assert.equal(await isShown("#where"), false);
   await press("#details .actions button");
   assert.deepEqual(await sent(), [{ command: "select", card: "play" }]);
 });
@@ -165,12 +218,13 @@ test("details show what can be done with a film", async () => {
 test("the player shows what's playing", async () => {
   await open(WATCH);
   assert.equal(await text("#player h1"), "A film");
-  assert.deepEqual(await names("#times span"), ["1:05", "1:02:05"]);
+  // The time goes on between the TV's answers.
+  assert.match(await text("#now"), /^1:0[5-7]$/);
+  assert.match(await text("#end"), /^Ends /);
   assert.equal(await tab.run(() => document.querySelector("#play").ariaLabel), "Pause");
   // Buttons with a place of their own aren't repeated in the list.
-  assert.deepEqual(await names("#player .actions button"), ["Skip ad"]);
+  assert.deepEqual(await names("#prompts button"), ["Skip ad"]);
   assert.equal(await isShown("#next"), true);
-  assert.equal(await isShown("#fill"), false);
   for (const [selector, expected] of [
     ["#play", { command: "play_pause" }],
     [".skip.back", { command: "skip", seconds: -10 }],
@@ -186,86 +240,110 @@ test("the player shows what's playing", async () => {
 test("an ad doesn't link to the channel", async () => {
   await open({ ...WATCH, player: { ...PLAYER, subtitle: "Ad", seekable: false } });
   assert.equal(await tab.run(() => document.querySelector("#subtitle").disabled), true);
-  assert.equal(await isShown("#scrub"), false);
+  assert.equal(await tab.run(() => document.querySelector("#sky").ariaDisabled), "true");
+  assert.equal(await text("#now"), "");
   assert.equal(await isShown(".skip.back"), false);
 });
 
 test("the volume is announced", async () => {
   await open(WATCH);
-  iris.command = () => json({ status: { volume: 60 } });
   await press("[data-command=volume_up]");
-  await see(hasText, "#status", "Volume 60%");
+  await see(hasText, "#spoken", "Volume 60%");
 });
 
-test("moving the slider seeks once it's let go", async () => {
+const touch = (type, ...points) =>
+  tab.command("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+const middle = (selector) =>
+  tab.run((selector) => {
+    const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+    return [x + width / 2, y + height / 2];
+  }, selector);
+
+test("dragging the volume sets it, and the TV's answers don't move it", async () => {
   await open(WATCH);
-  const move = (type, value) => tab.run((type, value) => {
-    const slider = document.querySelector("#position");
-    slider.value = value;
-    slider.dispatchEvent(new Event(type, { bubbles: true }));
-  }, type, value);
-  await move("input", 600);
-  assert.equal(await text("#times span"), "10:00");
+  const [x, y] = await middle("#level");
+  await touch("touchStart", [x, y]);
+  for (const by of [20, 50, 80]) await touch("touchMove", [x + by, y]);
+  await touch("touchEnd");
+  const level = await tab.run(() => Number(document.querySelector("#level").ariaValueNow));
+  assert.ok(level > 60 && level < 90, `${level}`);
+  await until(() => iris.commands.at(-1)?.level === level);
+  assert.ok(iris.commands.every(({ command }) => command === "set_volume"));
+});
+
+test("dragging the sun seeks once it's let go", async () => {
+  await open(WATCH);
+  const [x, y] = await middle("#sky");
+  await touch("touchStart", [x, y]);
+  for (const by of [20, 40, 60]) await touch("touchMove", [x + by, y]);
+  await see(() => /^\+\d+:\d\d$/.test(document.querySelector("#moment span").textContent));
+  // Browsers hold back the last movement until the next frame.
+  await pause(100);
+  const shown = await text("#moment b");
   assert.deepEqual(iris.commands, []);
-  await move("change", 600);
-  assert.deepEqual(await sent(), [{ command: "seek", seconds: 600 }]);
+  await touch("touchEnd");
+  const [{ command, seconds }] = await sent();
+  assert.equal(command, "seek");
+  const [minutes, rest] = shown.split(":").map(Number);
+  assert.equal(Math.round(seconds), minutes * 60 + rest);
 });
 
-test("the slider moves again after it's put back where it was", async () => {
+test("the sun moves again after it's put back where it was", async () => {
   await open(WATCH);
-  await tab.run(() => {
-    const slider = document.querySelector("#position");
-    slider.dispatchEvent(new Event("input", { bubbles: true }));
-    // Browsers don't report a change here, because there is none.
-    slider.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
-  });
-  iris.shown = { ...WATCH, player: { ...PLAYER, position: 70 } };
-  await see(hasText, "#times span", "1:10");
+  const [x, y] = await middle("#sky");
+  await touch("touchStart", [x, y]);
+  for (const by of [20, 60, 30, 2]) await touch("touchMove", [x + by, y]);
+  await see(hasText, "#moment span", "Let go to stay here");
+  await touch("touchEnd");
+  iris.shown = { ...WATCH, player: { ...PLAYER, position: 700, paused: true } };
+  await see(hasText, "#now", "11:40");
+  assert.deepEqual(iris.commands, []);
 });
 
 test("a new drag isn't disturbed by the seek before it", async () => {
   await open(WATCH);
   let release;
   iris.command = () => new Promise((resolve) => { release = () => resolve(json({ status: "done" })); });
-  const move = (type, value) => tab.run((type, value) => {
-    const slider = document.querySelector("#position");
-    slider.value = value;
-    slider.dispatchEvent(new Event(type, { bubbles: true }));
-  }, type, value);
-  await move("change", 600);
+  const [x, y] = await middle("#sky");
+  await touch("touchStart", [x, y]);
+  for (const by of [20, 40]) await touch("touchMove", [x + by, y]);
+  await touch("touchEnd");
   await until(() => release);
-  await move("input", 1200);
+  await touch("touchStart", [x, y]);
+  for (const by of [20, 40, 60]) await touch("touchMove", [x + by, y]);
+  await see(() => /^\+/.test(document.querySelector("#moment span").textContent));
+  // Browsers hold back the last movement until the next frame.
+  await pause(100);
+  const shown = await text("#moment b");
   release();
   await pause(1500);
-  assert.equal(await text("#times span"), "20:00");
+  assert.equal(await text("#moment b"), shown);
+  assert.equal(iris.commands.length, 1);
 });
+
+const isOn = (title) =>
+  [...document.querySelectorAll("#sheet .pills button")].find(({ textContent }) => textContent === title)?.ariaPressed === "true";
 
 test("a menu goes back to what the TV uses if a choice fails", async () => {
   await open(WATCH);
   iris.command = () => json({ status: "no_card" });
-  await tab.run(() => {
-    const menu = document.querySelector(".menus select");
-    menu.value = "captions:en";
-    menu.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await press("#menus");
+  await press("#sheet [data-card='captions:en']");
   assert.deepEqual(await sent(), [{ command: "select", card: "captions:en" }]);
-  await see(hasText, ".menus b", "Off");
-  await see(() => document.querySelector(".menus select").value === "captions:");
+  await see(hasText, "#status", "That's no longer on the TV");
+  await see(() => !document.querySelector("#sheet").open);
+  await press("#menus");
+  await see(isOn, "Off");
 });
 
-test("a menu keeps a choice that the TV is slow to apply", async () => {
+test("a menu shows a choice before the TV applies it, then closes", async () => {
   await open(WATCH);
-  await tab.run(() => {
-    globalThis.seen = [];
-    const menus = document.querySelector("#player .menus");
-    new MutationObserver(() => globalThis.seen.push(menus.querySelector("b").textContent)).observe(menus, { childList: true, subtree: true });
-    const menu = menus.querySelector("select");
-    menu.value = "captions:en";
-    menu.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  await sent();
-  await pause(1500);
-  assert.deepEqual([...new Set(await tab.run(() => globalThis.seen))], ["English"]);
+  await press("#menus");
+  await see(isOn, "Off");
+  await press("#sheet [data-card='captions:en']");
+  assert.equal(await tab.run(isOn, "English"), true);
+  assert.equal(await tab.run(isOn, "Off"), false);
+  await see(() => !document.querySelector("#sheet").open);
 });
 
 test("an answer that arrives late doesn't undo a newer one", async () => {
@@ -290,7 +368,7 @@ test("an answer that arrives late doesn't undo a newer one", async () => {
   assert.deepEqual([...new Set(await tab.run(() => globalThis.labels))], ["Play"]);
 });
 
-test("one failed read doesn't bring back the tiles, but a TV that stays away does", async () => {
+test("one failed read changes nothing, but a TV that stays away is mentioned", async () => {
   await open(BROWSE);
   let failures = 0;
   iris.page = () => {
@@ -299,8 +377,11 @@ test("one failed read doesn't bring back the tiles, but a TV that stays away doe
   };
   await until(() => failures);
   await pause(200);
-  assert.equal(await isShown("#tiles"), false);
-  assert.ok(await tab.waitFor(() => !document.querySelector("#tiles").hidden, 5000));
+  assert.equal(await isShown("#lost"), false);
+  await see(() => document.querySelector("#lost").checkVisibility());
+  iris.page = () => json(iris.shown);
+  await see(() => !document.querySelector("#lost").checkVisibility());
+  assert.equal(await isShown("#rows"), true);
 });
 
 test("going back to a page returns to the same place, even if its rows load late", async () => {
@@ -320,7 +401,7 @@ test("failed reads only count while they follow each other", async () => {
   let reads = 0;
   iris.page = () => (reads++ % 2 ? json(iris.shown) : { status: 502, body: "navigating" });
   await until(() => reads >= 7);
-  assert.equal(await isShown("#tiles"), false);
+  assert.equal(await isShown("#lost"), false);
 });
 
 test("a page that became shorter doesn't hold on to whoever scrolls it", async () => {
@@ -349,9 +430,6 @@ test("the TV follows the phone's scrolling", async () => {
   assert.notEqual(card, "Film:0");
   assert.deepEqual(iris.commands.at(-1), { command: "scroll_to", card });
 });
-
-const touch = (type, ...points) =>
-  tab.command("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
 
 async function openTouchpad() {
   await open(BROWSE);

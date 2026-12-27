@@ -1,147 +1,667 @@
 // The phone's remote control: shows what's on the TV, and sends what's pressed.
 
 import { readPage, send } from "./api.js";
-import { onSeek, showPlayer } from "./player.js";
-import { onTap, sendAfterMoves, sendMoves } from "./touchpad.js";
-import { choice, find, forgetAll, forgetMenus, show, showActions, showImage, showMenus, showRows } from "./view.js";
+import { forgetCards, showRows } from "./cards.js";
+import { flash, layOut, pathWidth, startLandscape } from "./landscape.js";
+import { closeIris, iris, openIris } from "./opening.js";
+import { movePointer } from "./touchpad.js";
+import { body, choice, clamp, draggable, find, learn, make, root, say, setText, show, showHints, shown, time } from "./view.js";
 
-const status = find("#status");
-let quiet;
-function say(text, stay = 1500) {
-  clearTimeout(quiet);
-  if (text) status.textContent = text;
-  status.classList.toggle("on", Boolean(text));
-  quiet = setTimeout(() => status.classList.remove("on"), stay);
-}
-const labels = {
-  opened: "Opened",
-  playing: "Playing",
-  paused: "Paused",
-  no_video: "No video on this page",
-  no_card: "That's no longer on the TV",
-  muted: "Muted",
-  done: "",
-};
-const describe = (status) => labels[status] ?? `Volume ${status.volume}%`;
+// What's on the TV. A command changes the player at once, and the TV's answer corrects it.
+let page = null;
+let player = null;
+let place = "";
+let touchpad = false;
 
-async function run(command, sendCommand = send) {
+// Commands
+const problems = { no_video: "Nothing is playing on the TV", no_card: "That's no longer on the TV" };
+// The TV's answers count only if nothing was sent while they were on their way.
+let pending = 0;
+let changes = 0;
+// Reads can overtake each other. One that began before a command that leaves the page is out of date.
+let reads = 0;
+let oldestRead = 0;
+const LEAVES = new Set(["home", "back", "open", "select", "search"]);
+async function run(command) {
+  pending++;
+  changes++;
+  let isDone = false;
   try {
-    const response = await sendCommand(command);
+    const response = await send(command);
     if (!response) return;
     if (response.ok) {
-      const { status } = await response.json();
-      if (status === "no_card") forgetMenus();
-      say(describe(status));
-    } else {
-      forgetMenus();
-      say(await response.text(), 5000);
-    }
-    await refresh();
+      const result = (await response.json()).status;
+      const isJump = /skip|seek/.test(command.command);
+      const problem = isJump && result === "no_video" ? "This part can't be skipped" : problems[result];
+      isDone = !problem;
+      if (problem) say(problem);
+    } else say(await response.text());
   } catch {
-    forgetMenus();
-    say("Iris isn't running", 5000);
+    // The next look at the page shows that the connection is gone.
+  } finally {
+    pending--;
+    changes++;
+    if (LEAVES.has(command.command)) {
+      oldestRead = reads + 1;
+      if (waiting) waiting.doneAt = Date.now();
+    }
+    if (command.command === "home") homeUntil = Date.now() + 2500;
   }
+  if (!isDone) {
+    // What was expected didn't happen.
+    shown.clear();
+    stopWaiting();
+  }
+  if (!pending) await refresh().catch(() => {});
+}
+
+// The TV reports the position once a second, and for a moment after a jump it can still report the old one.
+let readAt = 0;
+let jumpedAt = -Infinity;
+const positionNow = () => {
+  const passed = player.paused || !player.seekable ? 0 : ((performance.now() - readAt) / 1000) * speed();
+  return Math.min(player.position + passed, player.duration);
+};
+function movePosition(seconds, isJump) {
+  player.position = clamp(seconds, 0, player.duration);
+  readAt = performance.now();
+  if (isJump) jumpedAt = readAt;
+}
+function acceptPlayer(latest) {
+  const isStale = player && latest?.seekable && performance.now() - jumpedAt < 2500 && Math.abs(latest.position - positionNow()) > 3;
+  const position = isStale ? positionNow() : latest?.position;
+  player = latest;
+  if (player?.seekable) movePosition(position);
+}
+
+const expected = {
+  play_pause() {
+    movePosition(positionNow());
+    player.paused = !player.paused;
+  },
+  skip: ({ seconds }) => movePosition(positionNow() + seconds, true),
+  seek: ({ seconds }) => movePosition(seconds, true),
+  mute: () => { player.muted = !player.muted; },
+  volume_up: () => setLevel(player.level + 10),
+  volume_down: () => { player.level = Math.max(0, player.level - 10); showLevel(); },
+};
+function press(command) {
+  navigator.vibrate?.(8);
+  // Skips that follow each other quickly add up here, because the TV may not have moved yet.
+  const isFollowing = command.command === "skip" && player?.seekable && performance.now() - jumpedAt < 2500;
+  if (isFollowing) command = { command: "seek", seconds: clamp(positionNow() + command.seconds, 0, player.duration) };
+  if (player && expected[command.command]) {
+    expected[command.command](command);
+    showPlayer();
+    if (/play|mute|volume/.test(command.command)) {
+      const said = command.command === "play_pause" ? (player.paused ? "Paused" : "Playing") : player.muted ? "Muted" : `Volume ${player.level}%`;
+      setText(find("#spoken"), said);
+    }
+  }
+  return run(command);
+}
+
+// From a choice until the TV shows it.
+const PATIENCE = 10_000;
+let waiting;
+const contentOf = ({ rows, details, player }) => JSON.stringify([rows.map((row) => row.cards.map(({ id }) => id)), details?.title, Boolean(player)]);
+function waitFor(button) {
+  stopWaiting();
+  const timer = setTimeout(() => {
+    if (iris.className === "closing") say(`${iris.app} is taking a while. Check the TV.`);
+    stopWaiting();
+  }, PATIENCE);
+  waiting = { timer, from: place, content: page && contentOf(page) };
+  button?.classList.add("chosen");
+  if (button?.closest(".cards")) find("#rows").classList.add("going");
+}
+// Whether the TV is still on its way: a new address often comes before anything to show there.
+function isInBetween(latest, newPlace) {
+  if (!waiting || latest.home || latest.player) return false;
+  const now = Date.now();
+  const isSame = contentOf(latest) === waiting.content;
+  if (newPlace === waiting.from) return false;
+  const isEmpty = !latest.rows.length && !latest.details;
+  if (!isEmpty && !isSame) return false;
+  waiting.since ??= now;
+  return now - waiting.since < (isEmpty ? 6000 : 2500);
+}
+function hasArrived(latest, hasMoved) {
+  if (hasMoved || contentOf(latest) !== waiting.content) return true;
+  // Some choices change nothing that can be seen here.
+  return iris.className !== "closing" && Date.now() - waiting.doneAt > 2500;
+}
+function stopWaiting() {
+  clearTimeout(waiting?.timer);
+  waiting = undefined;
+  asked = "";
+  find("#rows").classList.remove("going");
+  for (const button of document.querySelectorAll(".chosen")) button.classList.remove("chosen");
+  const search = find("#search");
+  if (search.classList.contains("busy")) {
+    search.classList.remove("busy");
+    search.close();
+  }
+  if (iris.className === "closing") openIris();
 }
 
 document.addEventListener("click", (event) => {
-  const { command, seconds, tile, card } = event.target.closest("button")?.dataset ?? {};
-  if (command) run({ command, tile, card, seconds: seconds && Number(seconds) });
-});
-document.addEventListener("change", (event) => {
-  if (event.target.matches(".menus select")) run({ command: "select", card: event.target.value });
+  const button = event.target.closest("button");
+  if (!button || button.disabled) return;
+  const { command, seconds, tile, card } = button.dataset;
+  if ("close" in button.dataset) button.closest("dialog").close();
+  if (!command) return;
+  if (command === "open") {
+    if (button.ariaCurrent && !page?.details) return scrollTo({ top: 0, behavior: "smooth" });
+    waitFor();
+    closeIris(event, tile);
+  } else if (command === "home") goHome();
+  else if (command === "back") waitFor(button);
+  else if (button.closest(".across")) {
+    waitFor();
+    asked = card;
+    markSection(card);
+    if (button.closest("dialog")) button.closest("dialog").close();
+  } else if (button.closest(".cards") || card === "play") waitFor(button);
+  // These act once. A second press would answer the next question, or skip another video.
+  if (button.matches("#next, #prompts button, #ask button")) {
+    if (button.ariaDisabled === "true") return;
+    button.ariaDisabled = true;
+    setTimeout(() => { button.ariaDisabled = null; }, 3000);
+  }
+  press({ command, tile, card, seconds: seconds && Number(seconds) });
 });
 
+// The phone has its own copy of the home page, so it needn't wait for the TV's.
+let homeUntil = 0;
+function goHome() {
+  homeUntil = Infinity;
+  stopWaiting();
+  showPage({ home: true, url: "", searchable: false, sections: [], rows: [], details: null, player: null }, true);
+}
+
+// Dialogs
+for (const dialog of document.querySelectorAll("dialog")) {
+  dialog.addEventListener("click", (event) => {
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    const isInside = event.clientX >= left && event.clientX <= right && event.clientY >= top && event.clientY <= bottom;
+    if (event.target === dialog && !isInside) dialog.close();
+  });
+}
+find("#search").addEventListener("touchmove", (event) => {
+  if (!event.target.closest(".across") && event.cancelable) event.preventDefault();
+}, { passive: false });
 const query = find("#search input");
-find("#search").addEventListener("submit", (event) => {
+find("#find").addEventListener("click", () => {
+  find("#search").showModal();
+  query.focus();
+  query.select();
+});
+find("#search form").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!query.value.trim()) return;
+  const text = query.value.trim();
+  if (!text || find("#search").classList.contains("busy")) return;
   query.blur();
-  run({ command: "search", query: query.value.trim() });
+  waitFor();
+  find("#search").classList.add("busy");
+  run({ command: "search", query: text });
 });
 
-onSeek((seconds) => run({ command: "seek", seconds }));
-onTap(() => run({ command: "tap" }, sendAfterMoves));
+const sheet = find("#sheet");
+// What the sheet shows: the player's menus, or the seasons of a title.
+let openMenus = "";
+let closing;
+let hasPicked = false;
+function openSheet(kind) {
+  openMenus = kind;
+  hasPicked = false;
+  shown.delete("sheet");
+  sheet.style.translate = "";
+  if (!sheet.open) sheet.showModal();
+}
+sheet.addEventListener("close", () => {
+  // Netflix's own list of seasons is still open on the TV.
+  if (openMenus === "seasons" && seasons.length && !hasPicked && page?.details) run({ command: "select", card: "season" });
+  openMenus = "";
+  clearTimeout(closing);
+});
+// Long enough to see the choice, and to make a second one.
+sheet.addEventListener("click", ({ target }) => {
+  const button = target.closest(".pills button");
+  if (!button) return;
+  hasPicked = true;
+  for (const other of button.parentElement.children) if (other.ariaPressed) other.ariaPressed = other === button;
+  clearTimeout(closing);
+  closing = setTimeout(() => sheet.close(), 450);
+});
+let pulledFrom;
+sheet.addEventListener("touchstart", ({ touches }) => { pulledFrom = sheet.scrollTop <= 0 ? touches[0].clientY : undefined; }, { passive: true });
+sheet.addEventListener("touchmove", (event) => {
+  const by = event.touches[0].clientY - pulledFrom;
+  if (!(by > 0) || sheet.scrollTop > 0) return;
+  if (event.cancelable) event.preventDefault();
+  sheet.classList.add("pulled");
+  sheet.style.translate = `0 ${by}px`;
+}, { passive: false });
+sheet.addEventListener("touchend", ({ changedTouches }) => {
+  if (!sheet.classList.contains("pulled")) return;
+  sheet.classList.remove("pulled");
+  sheet.style.translate = "";
+  if (changedTouches[0].clientY - pulledFrom > 80) sheet.close();
+});
 
-// A page can fail to answer while it loads, so the tiles only return once it keeps failing.
-const MAX_FAILURES = 3;
-const PLACE_MS = 5000;
-// How far each page was scrolled.
-const places = new Map();
-// Where to scroll to once there are enough rows, and when to give up on that.
-let place;
-let placeUntil = 0;
-let page = "";
-let reads = 0;
-let failures = 0;
-let scrolledByHand = false;
-let sentCard = "";
-let touchpad = false;
+function group(title, options) {
+  const section = make("section");
+  const isShort = options.length > 4 && options.every((option) => option.title.length < 6);
+  const pills = make("div", "", isShort ? "pills short" : "pills");
+  pills.role = "group";
+  pills.ariaLabel = title;
+  pills.append(...options.map((option) => {
+    const button = choice(option);
+    if ("on" in option) button.ariaPressed = option.on;
+    return button;
+  }));
+  section.append(make("h2", title), pills);
+  return section;
+}
+function showSheet(menus, picture) {
+  const groups = menus.map(({ title, options }) => group(title, options));
+  if (picture) {
+    const title = picture.title === "Show the page" ? "Show the comments and page" : picture.title;
+    groups.push(group("On the TV", [{ id: picture.id, title }]));
+  }
+  if (!groups.length) return sheet.close();
+  const focused = sheet.contains(document.activeElement) ? document.activeElement.dataset.card : undefined;
+  find("div", sheet).replaceChildren(...groups);
+  if (focused) [...sheet.querySelectorAll("[data-card]")].find((button) => button.dataset.card === focused)?.focus();
+}
+find("#menus").addEventListener("click", () => {
+  openSheet("player");
+  showPlayer();
+});
 
-async function refresh() {
-  if (document.hidden) return;
-  const read = ++reads;
-  const response = await readPage();
-  if (!response) return;
-  const latest = response.ok && (await response.json());
-  // Answers can overtake each other.
-  if (read !== reads) return;
-  if (!latest) {
-    failures++;
-    if (!page || failures >= MAX_FAILURES) find("#tiles").hidden = false;
+// The sky
+const sky = find("#sky");
+let scrubbed = null;
+let scrubbedFrom = 0;
+let scrubbedTo = 0;
+draggable(sky, {
+  start() {
+    if (!player?.seekable) return false;
+    scrubbedFrom = scrubbedTo = scrubbed = positionNow();
+    body.classList.add("scrubbing");
+    navigator.vibrate?.(8);
+  },
+  // Further from where it was picked up, the sun moves more slowly.
+  move(by, fromStart, away) {
+    const width = pathWidth();
+    if (scrubbed === null || !player || !width) return;
+    const precision = away > 140 ? 0.15 : away > 70 ? 0.4 : 1;
+    const wasBack = scrubbed === scrubbedFrom;
+    const isBack = precision === 1 && Math.abs(fromStart) < 12;
+    scrubbedTo = clamp(scrubbedTo + (by / width) * precision * player.duration, 0, player.duration);
+    scrubbed = isBack ? scrubbedFrom : scrubbedTo;
+    if (isBack && !wasBack) navigator.vibrate?.(8);
+    showPosition();
+  },
+  end(isDone) {
+    const seconds = scrubbed;
+    scrubbed = null;
+    body.classList.remove("scrubbing");
+    if (!player || seconds === null) return;
+    if (isDone && seconds !== scrubbedFrom) {
+      learn("sun");
+      press({ command: "seek", seconds });
+    } else showPosition();
+  },
+  // Only shows what can be picked up. Moving the video by accident would disturb everyone watching.
+  tap: flash,
+});
+sky.addEventListener("keydown", (event) => {
+  const seconds = { ArrowLeft: -10, ArrowRight: 10, ArrowDown: -10, ArrowUp: 10, PageDown: -60, PageUp: 60 }[event.key];
+  if (!seconds || !player?.seekable) return;
+  event.preventDefault();
+  press({ command: "skip", seconds });
+});
+
+// Volume
+const level = find("#level");
+const volume = level.parentElement;
+let wantedLevel = null;
+let exactLevel = 0;
+let levelTimer;
+function setLevel(value) {
+  player.level = Math.round(clamp(value, 0, 100));
+  player.muted = false;
+  showLevel();
+}
+function showLevel() {
+  body.classList.add("changing-level");
+  clearTimeout(levelTimer);
+  levelTimer = setTimeout(() => body.classList.remove("changing-level"), 1200);
+}
+// While one level is on its way, only the newest of the later ones is kept.
+async function sendLevel() {
+  const isSending = wantedLevel !== null;
+  wantedLevel = player.level;
+  if (isSending) return;
+  let sent;
+  pending++;
+  try {
+    while (sent !== wantedLevel) {
+      sent = wantedLevel;
+      await send({ command: "set_volume", level: sent });
+    }
+  } catch {
+    // The next look at the page shows that the connection is gone.
+  }
+  pending--;
+  changes++;
+  wantedLevel = null;
+  await refresh().catch(() => {});
+}
+draggable(volume, {
+  start() {
+    if (!player) return false;
+    exactLevel = player.level;
+  },
+  move(by) {
+    if (!player) return;
+    exactLevel = clamp(exactLevel + (by / volume.clientWidth) * 100, 0, 100);
+    setLevel(exactLevel);
+    showPlayer();
+    sendLevel();
+  },
+});
+level.addEventListener("keydown", (event) => {
+  const command = { ArrowLeft: "volume_down", ArrowDown: "volume_down", ArrowRight: "volume_up", ArrowUp: "volume_up" }[event.key];
+  if (!command) return;
+  event.preventDefault();
+  press({ command });
+});
+
+// The page
+// Which address each section has is learnt from where it leads.
+const learned = new Map();
+let asked = "";
+function markSection(id) {
+  for (const button of document.querySelectorAll(".across [data-card]")) button.ariaCurrent = button.dataset.card === id ? "page" : null;
+}
+function showSections(links) {
+  for (const list of [find("#sections"), find("#search nav")]) list.replaceChildren(...links.map(choice));
+}
+
+const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const speed = () => parseFloat(player.menus.find(({ title }) => title === "Speed")?.options.find(({ on }) => on)?.title) || 1;
+
+function showPosition() {
+  const { seekable, duration } = player;
+  const position = scrubbed ?? positionNow();
+  const isScrubbing = scrubbed !== null;
+  setText(find("#now"), seekable ? time(position) : "");
+  const ends = Date.now() + ((duration - position) / speed()) * 1000;
+  setText(find("#end"), !seekable ? "" : isScrubbing ? time(duration) : `Ends ${clock.format(ends)}`);
+  if (isScrubbing) {
+    const change = Math.round(scrubbed - scrubbedFrom);
+    setText(find("#moment b"), time(position));
+    setText(find("#moment span"), change ? `${change < 0 ? "−" : "+"}${time(Math.abs(change))}` : "Let go to stay here");
+  }
+  if (seekable) sky.removeAttribute("aria-disabled");
+  else sky.ariaDisabled = true;
+  sky.ariaValueMax = Math.round(duration);
+  sky.ariaValueNow = Math.round(position);
+  sky.ariaValueText = seekable ? `${time(position)} of ${time(duration)}` : "Not available";
+}
+function showPlayer() {
+  const actions = new Map(player.actions.map((action) => [action.id, action]));
+  const isAd = player.subtitle === "Ad";
+  setText(find("#what h1"), player.title);
+  const subtitle = find("#subtitle");
+  setText(subtitle, player.subtitle);
+  subtitle.disabled = isAd || !actions.has("channel");
+  if (subtitle.disabled) { delete subtitle.dataset.command; delete subtitle.dataset.card; }
+  else Object.assign(subtitle.dataset, { command: "select", card: "channel" });
+  body.classList.toggle("paused", player.paused);
+  body.classList.toggle("muted", player.muted);
+  for (const id of ["#play", "#mini"]) find(id).ariaLabel = player.paused ? "Play" : "Pause";
+  find("#mute").ariaPressed = player.muted;
+  volume.style.setProperty("--level", player.level);
+  setText(find("#mute span"), String(player.level));
+  level.ariaValueNow = player.level;
+  level.ariaValueText = player.muted ? "Muted" : `${player.level}%`;
+  for (const button of document.querySelectorAll(".skip")) button.hidden = !player.seekable;
+
+  // Netflix offers the next episode both as a control and, over the credits, as a question.
+  const isAsking = [...actions.values()].some(({ title }) => title === "Watch credits");
+  const next = actions.get("next") ?? (isAsking ? undefined : actions.get("player:Next episode"));
+  find("#next").hidden = !next;
+  if (next) {
+    find("#next").dataset.card = next.id;
+    find("#next").ariaLabel = next.title;
+  }
+  const prompts = player.actions.filter(({ id }) => !["channel", "fill", next?.id].includes(id)).slice(0, 2);
+  show("prompts", prompts, (prompts) => find("#prompts").replaceChildren(...prompts.map(choice)));
+  const picture = actions.get("fill");
+  find("#menus").hidden = !player.menus.length && !picture;
+  if (openMenus === "player") show("sheet", [player.menus, picture], ([menus, picture]) => showSheet(menus, picture));
+  showPosition();
+}
+
+let seasons = [];
+let wantsSeasons = false;
+function showDetails({ title, image, synopsis, actions, menus }) {
+  const box = find("#details");
+  const picture = find("img", box);
+  picture.hidden = !image;
+  if (image && picture.getAttribute("src") !== image) picture.src = image;
+  setText(find("h1", box), title);
+  find("h1", box).hidden = !title;
+  setText(find("p", box), synopsis);
+  find("p", box).hidden = !synopsis;
+  find("#close").hidden = !actions.some(({ id }) => id === "close");
+  show("actions", actions.filter(({ id }) => !["close", "season"].includes(id)), (actions) => {
+    find(".actions", box).replaceChildren(...actions.map((action) => {
+      const button = choice(action);
+      if (action.id === "play") button.className = "main";
+      return button;
+    }));
+  });
+  const season = actions.find(({ id }) => id === "season");
+  find("#season").hidden = !season;
+  setText(find("#season span"), season?.title ?? "");
+  seasons = menus;
+  if (wantsSeasons && menus.length) openSheet("seasons");
+  if (menus.length) {
+    wantsSeasons = false;
+    find("#season").classList.remove("chosen");
+  }
+  if (openMenus === "seasons") show("sheet", menus, (menus) => showSheet(menus));
+}
+// The seasons are only known once Netflix has opened its own list of them.
+find("#season").addEventListener("click", () => {
+  if (seasons.length) {
+    openSheet("seasons");
+    showSheet(seasons);
     return;
   }
-  failures = 0;
-  const { home, url, searchable, sections: links, rows, details, player } = latest;
-  const moved = url !== page;
-  if (moved) {
-    places.set(page, place ?? scrollY);
+  if (wantsSeasons) return;
+  wantsSeasons = true;
+  find("#season").classList.add("chosen");
+  setTimeout(() => {
+    wantsSeasons = false;
+    find("#season").classList.remove("chosen");
+  }, 4000);
+  press({ command: "select", card: "season" });
+});
+
+const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
+const places = new Map();
+let returnTo = null;
+let scrolledByHand = false;
+let sentCard = "";
+let arrivedAt = 0;
+
+function showPage(latest, isCurrent) {
+  const { home, url, searchable, sections: links, rows, details } = latest;
+  const newPlace = home ? "home" : url + (details ? "#details" : "");
+  const hasMoved = newPlace !== place;
+  if (isInBetween(latest, newPlace)) return;
+  if (hasMoved) {
+    if (page) places.set(place, touchpad ? padScroll : scrollY);
     if (home) {
       places.clear();
       query.value = "";
-      touchpad = false;
     }
-    page = url;
-    place = places.get(url) ?? 0;
-    placeUntil = performance.now() + PLACE_MS;
+    if (home || !page) touchpad = false;
+    if (asked && !home) learned.set(url, asked);
+    asked = "";
+    place = newPlace;
+    arrivedAt = waiting?.since ?? Date.now();
     scrolledByHand = false;
     sentCard = "";
-    forgetAll();
+    wantsSeasons = false;
+    padScroll = 0;
+    forgetCards();
+    shown.clear();
+    if (sheet.open) sheet.close();
+    if (home && find("#search").open) find("#search").close();
+    find("#next").ariaDisabled = null;
+    returnTo = places.get(place) || null;
   }
+  if (hasMoved) jumpedAt = -Infinity;
+  if (hasMoved || !player || !latest.player) acceptPlayer(latest.player);
+  else if (isCurrent && !volume.classList.contains("held") && wantedLevel === null) acceptPlayer(latest.player);
+  // The video that was being moved is gone.
+  if (scrubbed !== null && (hasMoved || !player?.seekable)) {
+    scrubbed = null;
+    body.classList.remove("scrubbing");
+  }
+  page = latest;
+  if (openMenus === "player" && !player) sheet.close();
 
-  find("#tiles").hidden = !home;
+  const isEmpty = !home && !rows.length && !player && !details;
+  // An app has a few seconds to list something.
+  const isSlow = isEmpty && Date.now() - arrivedAt > (url.includes("/watch") ? PATIENCE : 4000);
+  if (waiting && isCurrent !== null && hasArrived(latest, hasMoved)) stopWaiting();
+
+  const isAsked = Boolean(player) && Boolean(rows[0]?.cards[0]?.id.startsWith("screen:"));
+  const states = { home, pad: touchpad, playing: Boolean(player), detail: Boolean(details) && !player, asked: isAsked };
+  for (const [name, isOn] of Object.entries(states)) body.classList.toggle(name, isOn);
+  find("#home").hidden = !home;
+  find("#bar").hidden = home;
+  find("#where").hidden = home || touchpad || Boolean(details || player);
+  find("#sections").hidden = !links.length;
   find("#touchpad").hidden = !touchpad;
-  find("#pad").setAttribute("aria-pressed", touchpad);
-  find("#search").hidden = touchpad || !searchable || Boolean(details);
-  find("#sections").hidden = touchpad || !links.length || Boolean(details || player);
-  find("#player").hidden = touchpad || !player;
-  find("#details").hidden = touchpad || !details;
-  find("#rows").hidden = touchpad;
-  const has = { app: !home, player: Boolean(player), seek: Boolean(player?.seekable) };
-  for (const button of document.querySelectorAll("[data-needs]")) button.hidden = !has[button.dataset.needs];
+  find("#pad").ariaPressed = touchpad;
+  setText(find("#pad span"), touchpad ? "Close pad" : "Touchpad");
+  find("#find").disabled = !searchable;
+  find("#player").hidden = !player;
+  find("#details").hidden = touchpad || !details || Boolean(player);
+  find("#rows").hidden = home || touchpad || isAsked;
+  find("#rows").classList.toggle("in-season", rows[0]?.title === "Episodes" && Boolean(details?.actions.some(({ id }) => id === "season")));
+  find("#empty").hidden = !isSlow || touchpad;
+  find("#mini").hidden = !player;
 
-  for (const id of ["next", "fill"]) find(`#${id}`).hidden = !player?.actions.some((action) => action.id === id);
-
-  show("sections", links, (links) => find("#sections").replaceChildren(...links.map(choice)));
-  show("rows", rows, showRows);
-  if (player) showPlayer(player);
-  if (details) {
-    const box = find("#details");
-    showImage(box, details.image);
-    find("h1", box).textContent = details.title;
-    find("p", box).textContent = details.synopsis;
-    show("detailActions", details.actions, (actions) => showActions(box, actions));
-    show("detailMenus", details.menus, (menus) => showMenus(box, menus));
+  const host = hostOf(url);
+  const app = home ? undefined : [...document.querySelectorAll("#apps button")].find((button) => hostOf(button.dataset.url) === host);
+  for (const button of document.querySelectorAll("#apps button")) button.ariaCurrent = button === app ? "page" : null;
+  if (hasMoved) app?.scrollIntoView({ block: "nearest", inline: "center" });
+  query.placeholder = app ? `Search ${app.textContent}` : "Search";
+  setText(find("#search p"), `Searching ${app?.textContent ?? ""}…`);
+  find("#search nav").hidden = !links.length || (!player && !details);
+  show("sections", links, (links) => {
+    showSections(links);
+    markSection(asked || learned.get(url));
+  });
+  show("rows", home || isAsked ? [] : rows, showRows);
+  show("ask", isAsked ? rows[0] : null, (row) => {
+    find("#ask h2").textContent = row?.title ?? "";
+    find("#ask div").replaceChildren(...(row?.cards ?? []).map(choice));
+  });
+  if (player) showPlayer();
+  if (details) showDetails(details);
+  if (hasMoved) scrollTo(0, 0);
+  // The page may still be too short for this.
+  if (scrolledByHand) returnTo = null;
+  if (returnTo !== null && !touchpad) {
+    scrollTo(0, returnTo);
+    if (root.scrollHeight - innerHeight >= returnTo || Date.now() - arrivedAt > 5000) returnTo = null;
   }
-  if (place !== undefined) {
-    scrollTo(0, place);
-    if (Math.abs(scrollY - place) < 2 || performance.now() > placeUntil) place = undefined;
-  }
+  layOut();
 }
 
+let failures = 0;
+// The hour outside while there's no TV to control.
+let outside;
+const lost = {
+  network: ["Can't reach Iris", "Is the computer awake, and is this phone on the same Wi-Fi? Reconnecting…", 2],
+  503: ["The TV is starting", "This takes a few seconds.", 6.4],
+  502: ["The TV isn't answering", "Go to its home screen to bring it back. If that doesn't help, restart Iris on the computer.", 2],
+};
+function fail(reason) {
+  failures++;
+  if (failures < 2 && reason !== 503) return;
+  if (reason !== "network" && reason !== 503) reason = 502;
+  const [title, text, hour] = lost[reason];
+  setText(find("#lost h1"), title);
+  setText(find("#lost p"), text);
+  find("#lost button").hidden = reason !== 502;
+  find("#lost").hidden = false;
+  if (!outside && page) {
+    returnTo = touchpad ? padScroll : scrollY;
+    scrolledByHand = false;
+  }
+  outside = hour;
+  body.classList.add("lost");
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  stopWaiting();
+  layOut();
+}
+
+async function refresh() {
+  if (document.hidden) return;
+  const before = changes;
+  const wasQuiet = !pending;
+  const read = ++reads;
+  let response;
+  let latest;
+  try {
+    response = await readPage();
+    if (!response) return;
+    if (!response.ok) return fail(response.status);
+    latest = await response.json();
+  } catch {
+    return fail("network");
+  }
+  failures = 0;
+  if (outside) {
+    outside = undefined;
+    find("#lost").hidden = true;
+    body.classList.remove("lost");
+  }
+  if (read < oldestRead) return;
+  oldestRead = read;
+  if (latest.home) homeUntil = 0;
+  else if (Date.now() < homeUntil) return;
+  showPage(latest, wasQuiet && !pending && before === changes);
+}
+
+let padScroll = 0;
+function togglePad() {
+  if (!touchpad) padScroll = scrollY;
+  touchpad = !touchpad;
+  showPage(page, null);
+  scrollTo(0, touchpad ? 0 : padScroll);
+}
+find("#pad").addEventListener("click", togglePad);
+find("#empty button").addEventListener("click", togglePad);
+new IntersectionObserver(([{ isIntersecting }]) => body.classList.toggle("past", !isIntersecting && scrollY > 0)).observe(find("#play"));
+
+// The TV scrolls along with the phone.
 async function follow() {
-  const cards = [...document.querySelectorAll("section:not(.strip) .cards > button, .strip .cards > button:first-child")];
-  if (touchpad || !scrolledByHand || !find("#details").hidden || !cards.length) return;
-  const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 50;
+  const cards = [...document.querySelectorAll("#rows section:not(.strip) .cards > button, #rows .strip .cards > button:first-child")];
+  if (touchpad || !scrolledByHand || player || page?.details || find("dialog[open]") || !cards.length || find("#rows").hidden) return;
+  const atEnd = innerHeight + scrollY >= root.scrollHeight - 50;
   const middle = innerHeight / 2;
   const card = atEnd ? cards.at(-1) : cards.find((card) => card.getBoundingClientRect().bottom >= middle);
   if (!card || card.dataset.card === sentCard) return;
@@ -149,24 +669,29 @@ async function follow() {
   await send({ command: "scroll_to", card: sentCard });
 }
 
-find("#pad").addEventListener("click", () => {
-  touchpad = !touchpad;
-  place = undefined;
-  scrollTo(0, 0);
-  refresh().catch(() => {});
-});
-
 async function repeat(task, delay) {
   try { await task(); } catch {}
   setTimeout(repeat, delay, task, delay);
 }
-// Whoever uses the page decides where it's scrolled from then on.
-for (const name of ["keydown", "pointerdown", "wheel"]) {
-  addEventListener(name, () => { place = undefined; }, { passive: true });
+for (const name of ["touchmove", "wheel", "keydown"]) {
+  addEventListener(name, ({ target }) => {
+    if (!target.closest?.("#sky, #volume, #touchpad, dialog")) scrolledByHand = true;
+  }, { passive: true });
 }
-for (const name of ["touchmove", "wheel"]) {
-  addEventListener(name, () => { scrolledByHand = true; }, { passive: true });
-}
+// Without this, Safari doesn't show presses.
+document.addEventListener("touchstart", () => {}, { passive: true });
+document.addEventListener("visibilitychange", () => refresh().catch(() => {}));
+addEventListener("online", () => refresh().catch(() => {}));
+showHints();
+startLandscape(() => ({
+  page,
+  player,
+  outside,
+  touchpad,
+  isScrubbing: scrubbed !== null,
+  position: player ? (scrubbed ?? positionNow()) : 0,
+}));
 repeat(refresh, 1000);
+repeat(async () => { if (player?.seekable && !document.hidden) showPosition(); }, 250);
 repeat(follow, 250);
-repeat(sendMoves, 30);
+repeat(movePointer, 30);

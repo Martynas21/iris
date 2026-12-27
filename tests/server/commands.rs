@@ -296,9 +296,12 @@ async fn volume_changes_are_remembered_for_the_next_page() {
     for (command, expected) in [
         ("volume_up", json!({ "volume": 60 })),
         ("volume_down", json!({ "volume": 40 })),
+        ("set_volume", json!({ "volume": 37 })),
         ("mute", json!("muted")),
     ] {
-        let status = iris.command(json!({ "command": command })).await;
+        let status = iris
+            .command(json!({ "command": command, "level": 37 }))
+            .await;
         assert_eq!(status, Ok(expected), "{command}");
     }
     let sent = scripts(&browser);

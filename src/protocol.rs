@@ -15,6 +15,10 @@ pub enum TvCommand {
     },
     VolumeUp,
     VolumeDown,
+    /// Sets the volume, from 0 to 100, and unmutes.
+    SetVolume {
+        level: u8,
+    },
     Mute,
     Back,
     ShowPairing,

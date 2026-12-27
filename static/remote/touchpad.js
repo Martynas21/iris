@@ -1,27 +1,33 @@
-// Turns fingers on the touchpad into moves of the TV's pointer.
+// The touchpad: one finger moves the pointer and taps, two scroll.
 
 import { send } from "./api.js";
-import { find } from "./view.js";
+import { find, learn, make } from "./view.js";
 
 const pad = find("#touchpad");
 const moves = { x: 0, y: 0, scroll: 0 };
+// Each tap keeps the movement that came before it, so that the pointer gets there first.
+const taps = [];
 const touches = new Map();
 let dragged = false;
 let fingers = 0;
-let tap = () => {};
 
-export function onTap(callback) {
-  tap = callback;
+function showFinger({ clientX, clientY }) {
+  const box = pad.getBoundingClientRect();
+  pad.style.setProperty("--x", `${clientX - box.left}px`);
+  pad.style.setProperty("--y", `${clientY - box.top}px`);
 }
 pad.addEventListener("pointerdown", (event) => {
   pad.setPointerCapture(event.pointerId);
   if (!touches.size) { dragged = false; fingers = 0; }
   touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
   fingers = Math.max(fingers, touches.size);
+  pad.classList.add("held");
+  showFinger(event);
 });
 pad.addEventListener("pointermove", (event) => {
   const last = touches.get(event.pointerId);
   if (!last) return;
+  showFinger(event);
   const x = event.clientX - last.x;
   const y = event.clientY - last.y;
   if (!dragged && Math.hypot(x, y) < 6) return;
@@ -35,35 +41,29 @@ pad.addEventListener("pointermove", (event) => {
 });
 const lift = (event) => {
   touches.delete(event.pointerId);
-  if (event.type === "pointerup" && !touches.size && !dragged && fingers === 1) tap();
+  if (touches.size) return;
+  pad.classList.remove("held");
+  if (event.type !== "pointerup") return;
+  learn(dragged ? (fingers > 1 ? "scroll" : "drag") : "tap");
+  if (dragged || fingers !== 1) return;
+  const ring = make("i");
+  ring.addEventListener("animationend", () => ring.remove());
+  pad.append(ring);
+  navigator.vibrate?.(8);
+  taps.push({ x: moves.x, y: moves.y });
+  moves.x = moves.y = 0;
 };
 pad.addEventListener("pointerup", lift);
 pad.addEventListener("pointercancel", lift);
-
-async function sendLatest() {
-  if (moves.x || moves.y) {
-    const { x, y } = moves;
-    moves.x = moves.y = 0;
-    await send({ command: "point", x, y });
-  }
+export async function movePointer() {
+  const tap = taps.shift();
+  const { x, y } = tap ?? moves;
+  if (!tap) moves.x = moves.y = 0;
+  if (x || y) await send({ command: "point", x, y });
+  if (tap) await send({ command: "tap" });
   if (moves.scroll) {
     const by = moves.scroll;
     moves.scroll = 0;
     await send({ command: "scroll", by });
   }
-}
-
-// The pointer's commands go one at a time, or the TV could mix them up.
-let sending = Promise.resolve();
-
-// Sends what the fingers did since the last time, as one move.
-export function sendMoves() {
-  sending = sending.catch(() => {}).then(sendLatest);
-  return sending;
-}
-
-// Sends a command once the pointer is where the fingers left it.
-export function sendAfterMoves(command) {
-  sending = sendMoves().catch(() => {}).then(() => send(command));
-  return sending;
 }

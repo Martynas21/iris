@@ -13,6 +13,7 @@ const FALLBACK = "On the TV";
 
 const source = (name) => readFile(new URL(`../src/browser/scripts/${name}`, import.meta.url), "utf8");
 const [script, youtube, netflix, google, screen, fields] = await Promise.all(["page.js", "youtube.js", "netflix.js", "google.js", "screen.js", "fields.js"].map(source));
+const quietScript = await source("quiet.js");
 const PAGE = `(request) => (${script})(request, [${youtube},${netflix},${google}],${screen},${fields})`;
 
 let chrome;
@@ -38,7 +39,8 @@ async function open(url, body) {
 
 // Iris rejects a whole page if anything in it is missing or has another type, so each one has to look
 // like the example, which a test in src/protocol.rs keeps up to date.
-const { home, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
+// Except for what only Iris itself knows.
+const { home, ready, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
 
 function checkShape(value, example = EXAMPLE, path = "page") {
   if (value === null && ["page.details", "page.field", "page.player"].includes(path)) return;
@@ -819,4 +821,90 @@ test("a page that another tab covered fills the screen again", async () => {
   }`);
   assert.deepEqual(await change("restore"), { done: "fullscreen" });
   await change("toggle");
+});
+
+const VIDEO = `<video id="film" muted style="width:100vw;height:100vh"></video><script>
+  const canvas = document.createElement("canvas");
+  setInterval(() => canvas.getContext("2d").fillRect(0, 0, 9, 9), 20);
+  window.addVideo = (video) => { video.muted = true; video.srcObject = canvas.captureStream(); return video; };
+  addVideo(film);
+</script>`;
+const quiet = (isQuiet) => tab.evaluate(`(${quietScript})(${isQuiet})`);
+const isPaused = (selector) => tab.run((selector) => document.querySelector(selector).paused, selector);
+const pausesAgain = (selector) => tab.waitFor((selector) => document.querySelector(selector).paused, 1000, selector);
+
+test("a quiet page's videos stay paused until it's shown again", async () => {
+  await open(OTHER, VIDEO);
+  await tab.evaluate("film.play()");
+  assert.equal(await isPaused("#film"), false);
+  // Asking twice changes nothing.
+  await quiet(true);
+  await quiet(true);
+  assert.equal(await isPaused("#film"), true);
+  await tab.evaluate("void film.play().catch(() => {})");
+  assert.ok(await pausesAgain("#film"));
+  await tab.evaluate(`{
+    const trailer = addVideo(document.createElement("video"));
+    trailer.id = "trailer";
+    // Chrome only starts what can be seen.
+    trailer.style = "position:fixed;top:0;left:0";
+    trailer.autoplay = true;
+    trailer.addEventListener("play", () => { window.hasTried = true; });
+    document.body.append(trailer);
+  }`);
+  assert.ok(await tab.waitFor(() => window.hasTried, 5000));
+  assert.ok(await pausesAgain("#trailer"));
+
+  await quiet(false);
+  assert.equal(await isPaused("#film"), true);
+  await tab.evaluate("film.play()");
+  await tab.evaluate("new Promise((resolve) => setTimeout(resolve, 100))");
+  assert.equal(await isPaused("#film"), false);
+});
+
+test("the volume is restored on a page that's shown again", async () => {
+  await open(OTHER, VIDEO);
+  const audio = { level: 40, muted: false };
+  assert.equal((await read(audio)).player.level, 40);
+  await tab.evaluate("film.volume = 0.9");
+  assert.equal((await read(audio)).player.level, 90);
+  await quiet(true);
+  await quiet(false);
+  assert.equal((await read(audio)).player.level, 40);
+});
+
+test("a quiet page that loads another keeps that quiet too", async () => {
+  const starting = VIDEO.replace("</script>", `film.addEventListener("play", () => { window.hasTried = true; }); film.play().catch(() => {});</script>`);
+  await tab.command("Page.enable");
+  await tab.command("Page.addScriptToEvaluateOnNewDocument", { source: `(${quietScript})(true)` });
+  await open(OTHER, starting);
+  assert.ok(await tab.waitFor(() => window.hasTried, 5000));
+  assert.ok(await pausesAgain("#film"));
+
+  await tab.command("Page.disable");
+  await open(OTHER, starting);
+  assert.ok(await tab.waitFor(() => window.hasTried, 5000));
+  await tab.evaluate("new Promise((resolve) => setTimeout(resolve, 100))");
+  assert.equal(await isPaused("#film"), false);
+});
+
+test("a busy page falls silent and plays again once it's free", async () => {
+  await open(OTHER, VIDEO);
+  await tab.evaluate("film.play()");
+  const source = (isQuiet) => `(${quietScript})(${isQuiet})`;
+  // Iris doesn't wait for the answers, so the page gets all of this while it's busy.
+  const block = () => tab.evaluate("setTimeout(() => { const end = Date.now() + 800; while (Date.now() < end); }, 0)");
+  const silence = () => [
+    tab.command("Page.enable"),
+    tab.command("Page.addScriptToEvaluateOnNewDocument", { source: source(true) }),
+    tab.evaluate(source(true)),
+  ];
+  await block();
+  await Promise.all(silence());
+  assert.equal(await isPaused("#film"), true);
+  await block();
+  await Promise.all([...silence(), tab.command("Page.disable"), tab.evaluate(source(false))]);
+  await tab.evaluate("film.play()");
+  await tab.evaluate("new Promise((resolve) => setTimeout(resolve, 100))");
+  assert.equal(await isPaused("#film"), false);
 });

@@ -176,6 +176,18 @@ test("an app can be opened before the TV has said anything", async () => {
   assert.equal(await isShown("#rows"), true);
 });
 
+test("an app that's ready opens with a shorter animation", async () => {
+  const closing = () => tab.run(() => document.querySelector("#iris").closeMs);
+  await open({ ...WATCH, ready: ["Netflix"] });
+  // The phone's own copy of the home page knows it too, before the TV gets there.
+  await press("[data-command=home]");
+  await see(() => document.querySelector("#home").checkVisibility());
+  await press("#home [data-tile=Netflix]");
+  assert.equal(await closing(), 250);
+  await press("#home [data-tile=YouTube]");
+  assert.equal(await closing(), 900);
+});
+
 test("home shows at once, and stays while the TV gets there", async () => {
   await open(WATCH);
   let release;

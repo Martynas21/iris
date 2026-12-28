@@ -41,7 +41,11 @@ struct Browser {
     connections: usize,
     last_used_tab: String,
     calls: Vec<Call>,
+    /// The method or action of each call to a tab, after the tab's ID.
+    tab_calls: Vec<(String, String)>,
     answers: HashMap<&'static str, Answer>,
+    /// Answers that only one tab gives.
+    tab_answers: HashMap<(String, &'static str), Answer>,
 }
 
 /// What a method, or an action of the page's script, results in.
@@ -67,7 +71,9 @@ impl FakeBrowser {
             connections: 0,
             last_used_tab: String::new(),
             calls: Vec::new(),
+            tab_calls: Vec::new(),
             answers: HashMap::new(),
+            tab_answers: HashMap::new(),
         }));
         let app = Router::new()
             .route("/json/version", get(version))
@@ -89,6 +95,13 @@ impl FakeBrowser {
 
     pub fn fail(&self, method: &'static str, message: &'static str) {
         self.set(method, Answer::Error(message));
+    }
+
+    /// Has one tab answer differently from the others.
+    pub fn answer_late_from(&self, tab: &str, to: &'static str, result: Value, delay: Duration) {
+        let mut browser = self.state.lock().unwrap();
+        let answer = Answer::Late(result, delay);
+        browser.tab_answers.insert((tab.to_owned(), to), answer);
     }
 
     fn set(&self, to: &'static str, answer: Answer) {
@@ -138,7 +151,16 @@ impl FakeBrowser {
     }
 
     pub fn take_calls(&self) -> Vec<Call> {
-        std::mem::take(&mut self.state.lock().unwrap().calls)
+        let mut browser = self.state.lock().unwrap();
+        browser.tab_calls.clear();
+        std::mem::take(&mut browser.calls)
+    }
+
+    /// The methods and actions that one tab was asked for since the last look.
+    pub fn calls_to(&self, tab: &str) -> Vec<String> {
+        let browser = self.state.lock().unwrap();
+        let calls = browser.tab_calls.iter().filter(|(id, _)| id == tab);
+        calls.map(|(_, name)| name.clone()).collect()
     }
 
     /// The parameters of each call of one method since the last look.
@@ -208,7 +230,11 @@ async fn serve(mut socket: WebSocket, state: Shared, tab: Option<String>) {
         if let Some(tab) = &tab {
             state.lock().unwrap().last_used_tab.clone_from(tab);
         }
-        let (mut reply, delay) = state.lock().unwrap().carry_out(method, &request["params"]);
+        let (mut reply, delay) =
+            state
+                .lock()
+                .unwrap()
+                .carry_out(tab.as_deref(), method, &request["params"]);
         reply["id"] = request["id"].clone();
         let replies = replies.clone();
         tokio::spawn(async move {
@@ -227,18 +253,27 @@ impl Browser {
     }
 
     /// Returns the reply, and how long to wait before sending it.
-    fn carry_out(&mut self, method: &str, params: &Value) -> (Value, Duration) {
+    fn carry_out(&mut self, tab: Option<&str>, method: &str, params: &Value) -> (Value, Duration) {
         self.calls.push((method.to_owned(), params.clone()));
         let action = params["expression"].as_str().map(action_in);
         let name = action.as_deref().unwrap_or(method);
-        let (result, delay) = match self.answers.get(name) {
+        let own = tab.and_then(|tab| {
+            self.tab_calls.push((tab.to_owned(), name.to_owned()));
+            let mut answers = self.tab_answers.iter();
+            answers.find(|((id, to), _)| id == tab && *to == name)
+        });
+        let answer = own.map(|(_, answer)| answer);
+        let (result, delay) = match answer.or_else(|| self.answers.get(name)) {
             Some(Answer::Error(message)) => {
                 let reply = json!({ "error": { "message": message } });
                 return (reply, Duration::ZERO);
             }
             Some(Answer::Result(result)) => (result.clone(), Duration::ZERO),
             Some(Answer::Late(result, delay)) => (result.clone(), *delay),
-            None => (self.usual_result(method, params), Duration::ZERO),
+            None => (
+                self.usual_result(method, action.as_deref(), params),
+                Duration::ZERO,
+            ),
         };
         let result = match action {
             // An answer that isn't a whole result is the value of the script.
@@ -250,7 +285,7 @@ impl Browser {
         (json!({ "result": result }), delay)
     }
 
-    fn usual_result(&mut self, method: &str, params: &Value) -> Value {
+    fn usual_result(&mut self, method: &str, action: Option<&str>, params: &Value) -> Value {
         match method {
             "Target.createTarget" => {
                 json!({ "targetId": self.add_tab() })
@@ -274,8 +309,10 @@ impl Browser {
                 targets.push(json!({ "targetId": "worker", "type": "service_worker" }));
                 json!({ "targetInfos": targets })
             }
+            "Browser.getWindowForTarget" => json!({ "windowId": 7, "bounds": {} }),
             // Without a process, Iris can't bring a real app to the front during the tests.
             "SystemInfo.getProcessInfo" => json!({ "processInfo": [] }),
+            "Runtime.evaluate" if action == Some("ping") => json!(true),
             "Runtime.evaluate" => Value::Null,
             _ => json!({}),
         }
@@ -288,6 +325,19 @@ fn action_in(expression: &str) -> String {
         if expression.starts_with("location.href") && expression.contains(function) {
             return function.to_owned();
         }
+    }
+    if expression.contains("chrome-error:") {
+        return "ping".to_owned();
+    }
+    if expression.starts_with("location.href") && expression.ends_with("&& true") {
+        return "home_check".to_owned();
+    }
+    if expression.contains("readyState") {
+        return "loaded".to_owned();
+    }
+    if expression.contains("irisQuiet") {
+        let is_quiet = expression.ends_with("(true)");
+        return if is_quiet { "quiet" } else { "unquiet" }.to_owned();
     }
     let (_, action) = expression.rsplit_once(r#"({"action":""#).unwrap();
     action.split('"').next().unwrap().to_owned()

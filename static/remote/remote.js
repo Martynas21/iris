@@ -166,7 +166,7 @@ document.addEventListener("click", (event) => {
   if (command === "open") {
     if (button.ariaCurrent && !page?.details) return scrollTo({ top: 0, behavior: "smooth" });
     waitFor();
-    closeIris(event, tile);
+    closeIris(event, tile, page?.ready?.includes(tile));
   } else if (command === "home") goHome();
   else if (command === "back") waitFor(button);
   else if (button.closest(".across")) {
@@ -189,7 +189,7 @@ let homeUntil = 0;
 function goHome() {
   homeUntil = Infinity;
   stopWaiting();
-  showPage({ ...HOME, fullscreen: full.ariaPressed === "true" }, true);
+  showPage({ ...HOME, ready: page?.ready, fullscreen: full.ariaPressed === "true" }, true);
 }
 
 // Dialogs

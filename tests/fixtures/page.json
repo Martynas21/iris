@@ -1,5 +1,6 @@
 {
   "home": false,
+  "ready": ["Films"],
   "url": "https://films.example/watch",
   "fullscreen": false,
   "searchable": true,

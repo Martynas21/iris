@@ -74,8 +74,9 @@ pub async fn pair(
 }
 
 pub async fn page(_: Controller, State(state): State<Arc<AppState>>) -> Result<Json<Page>> {
-    let page = session(&state)?.read_page().await?;
-    Ok(Json(page))
+    // This can change the TV as well, so like a command it finishes even if the phone disconnects.
+    let page = task::spawn(async move { Ok::<_, Error>(session(&state)?.read_page().await?) });
+    Ok(Json(page.await??))
 }
 
 pub async fn command(
@@ -110,7 +111,7 @@ async fn carry_out(state: &AppState, command: TvCommand) -> Result<Outcome> {
             let Some(tile) = state.config.tile(&tile) else {
                 return Err(Error::NoTile(tile));
             };
-            return Ok(session.open(tile.url.as_str()).await?.into());
+            return Ok(session.open(tile).await?.into());
         }
         TvCommand::ShowPairing => {
             // The home page always has the code on it.

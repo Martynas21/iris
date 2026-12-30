@@ -52,7 +52,7 @@ impl DevTools {
             .error_for_status()?
             .json()
             .await?;
-        Connection::open(&version.socket_url).await
+        Connection::open(&version.socket_url, None).await
     }
 
     /// Waits for a browser that was just launched.
@@ -73,8 +73,22 @@ impl DevTools {
 
     /// Connects to one tab. Fails if it was closed.
     pub async fn tab(&self, id: &TargetId) -> Result<Connection> {
+        Connection::open(&self.tab_url(id), None).await
+    }
+
+    /// Connects to one tab, and passes on what happens there.
+    pub async fn tab_with_events(
+        &self,
+        id: &TargetId,
+    ) -> Result<(Connection, mpsc::UnboundedReceiver<Event>)> {
+        let (sender, events) = mpsc::unbounded_channel();
+        let connection = Connection::open(&self.tab_url(id), Some(sender)).await?;
+        Ok((connection, events))
+    }
+
+    fn tab_url(&self, id: &TargetId) -> String {
         let (host, port) = (Ipv4Addr::LOCALHOST, self.port);
-        Connection::open(&format!("ws://{host}:{port}/devtools/page/{id}")).await
+        format!("ws://{host}:{port}/devtools/page/{id}")
     }
 
     pub async fn close_browser(&self) -> Result<()> {
@@ -96,13 +110,21 @@ struct Call {
     reply: oneshot::Sender<Reply>,
 }
 
+/// Something that happened, rather than an answer to a call.
+#[derive(Debug, Deserialize)]
+pub struct Event {
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
 impl Connection {
-    async fn open(url: &str) -> Result<Self> {
+    async fn open(url: &str, events: Option<mpsc::UnboundedSender<Event>>) -> Result<Self> {
         let (socket, _) = timeout(TIMEOUT, connect_async(url))
             .await
             .context("connecting to the TV browser timed out")??;
         let (calls, receiver) = mpsc::unbounded_channel();
-        tokio::spawn(exchange(socket, receiver));
+        tokio::spawn(exchange(socket, receiver, events));
         Ok(Self { calls })
     }
 
@@ -113,6 +135,16 @@ impl Connection {
 
     /// Calls a method and returns its result.
     pub async fn call<R: DeserializeOwned>(&self, method: &str, params: Value) -> Result<R> {
+        self.call_within(TIMEOUT, method, params).await
+    }
+
+    /// Calls a method that can take longer than others.
+    pub async fn call_within<R: DeserializeOwned>(
+        &self,
+        limit: Duration,
+        method: &str,
+        params: Value,
+    ) -> Result<R> {
         const CLOSED: &str = "the browser closed the connection";
         let (sender, receiver) = oneshot::channel();
         let call = Call {
@@ -121,7 +153,7 @@ impl Connection {
             reply: sender,
         };
         self.calls.send(call).ok().context(CLOSED)?;
-        let reply = timeout(TIMEOUT, receiver)
+        let reply = timeout(limit, receiver)
             .await
             .with_context(|| format!("{method} timed out"))?
             .context(CLOSED)?;
@@ -154,11 +186,12 @@ impl Connection {
     }
 }
 
-/// Sends the calls and hands out the replies, until either side is gone. Calls that are still
+/// Sends the calls and hands out the replies and events, until either side is gone. Calls that are still
 /// waiting then fail.
 async fn exchange(
     mut socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     mut calls: mpsc::UnboundedReceiver<Call>,
+    events: Option<mpsc::UnboundedSender<Event>>,
 ) {
     let mut waiting = HashMap::new();
     let mut last_id = 0;
@@ -187,9 +220,14 @@ async fn exchange(
                 let Ok(reply) = serde_json::from_str::<Reply>(&text) else {
                     return;
                 };
-                // The rest are events.
-                if let Some(sender) = reply.id.and_then(|id| waiting.remove(&id)) {
-                    let _ = sender.send(reply);
+                if let Some(id) = reply.id {
+                    if let Some(sender) = waiting.remove(&id) {
+                        let _ = sender.send(reply);
+                    }
+                } else if let Some(events) = &events
+                    && let Ok(event) = serde_json::from_str(&text)
+                {
+                    let _ = events.send(event);
                 }
             }
         }
@@ -249,6 +287,13 @@ pub struct CreatedTarget {
 #[serde(rename_all = "camelCase")]
 pub struct Window {
     pub window_id: i64,
+    pub bounds: Bounds,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bounds {
+    pub window_state: Option<String>,
 }
 
 /// The result of `SystemInfo.getProcessInfo`.

@@ -80,6 +80,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
     asset!("remote/remote.js", "text/javascript"),
     asset!("remote/scene.js", "text/javascript"),
     asset!("remote/touchpad.js", "text/javascript"),
+    asset!("remote/tvs.js", "text/javascript"),
     asset!("remote/typing.js", "text/javascript"),
     asset!("remote/view.js", "text/javascript"),
     asset!("tv/day.js", "text/javascript"),

@@ -11,6 +11,8 @@ async function request(path, limit, options) {
 // Browsers make a request that they might cache wait for an earlier one, which can be slow.
 export const readPage = () => request("/api/page", 6000, { cache: "no-store" });
 
+export const readTvs = () => request("/api/tvs", 6000, { cache: "no-store" });
+
 export const send = (command) =>
   request("/api/command", 15_000, {
     method: "POST",

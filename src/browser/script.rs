@@ -32,6 +32,7 @@ pub enum PageAction {
     GetAudio,
     SetAudio(Audio),
     Toggle,
+    Pause,
     /// Moves to a time, in seconds from the start.
     Seek(f64),
     /// Moves by a number of seconds, back if it's negative.
@@ -70,6 +71,8 @@ pub enum PageAction {
 #[serde(rename_all = "snake_case")]
 pub enum FullscreenChange {
     Toggle,
+    /// Stops filling the screen for a while, as if it had never been filled.
+    Leave,
     /// Fills the screen for a video that starts, even if it was left on this page before.
     Fill,
     /// Fills the screen again on a new page, but not if it was left on this one.

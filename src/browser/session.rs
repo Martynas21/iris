@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{
     sync::Mutex,
@@ -16,6 +16,7 @@ use tokio::{
 
 use super::{
     audio::{Audio, VolumeChange},
+    cast::Caster,
     devtools::{
         Connection, CreatedTarget, DevTools, Evaluated, Navigated, NavigationHistory, Processes,
         TargetId, TargetInfo, Targets, Window,
@@ -27,7 +28,7 @@ use super::{
 use crate::{
     config::{Config, Tile},
     platform,
-    protocol::{Field, Outcome, Page, Status},
+    protocol::{CastState, Field, Outcome, Page, Status},
 };
 
 /// How long the home page's scripts get. Its closing animation takes 900 ms.
@@ -48,6 +49,9 @@ const APP_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a page gets to fall silent. One that's stuck mustn't hold up whatever comes next.
 const QUIET_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// How long the TV's browser gets to leave full screen, which macOS animates.
+const WINDOW_TIMEOUT: Duration = Duration::from_secs(3);
+
 const REOPEN_HOME: &str = "(reopenIris(), true)";
 
 const QUIET_SCRIPT: &str = include_str!("scripts/quiet.js");
@@ -66,6 +70,7 @@ pub struct Session {
     fullscreen: Mutex<Fullscreen>,
     /// Held from finding a field until its text is in, so that two texts don't mix.
     typing: Mutex<()>,
+    caster: Caster,
 }
 
 #[derive(Debug, Default)]
@@ -115,6 +120,11 @@ impl Session {
                 "--no-default-browser-check".into(),
                 "--no-startup-window".into(),
                 "--disable-backgrounding-occluded-windows".into(),
+                // On macOS, browsers otherwise don't look for TVs until someone opens their menu.
+                "--disable-features=DelayMediaSinkDiscovery".into(),
+                // How far a TV plays behind, in milliseconds, which hides short network hiccups. This is
+                // the most that browsers accept. Controls take that long to show on the TV.
+                "--cast-mirroring-target-playout-delay=1000".into(),
             ],
         )
         .await?;
@@ -135,6 +145,7 @@ impl Session {
                 close_tab(&browser, &restored.target_id).await;
             }
         }
+        let caster = Caster::new(devtools.clone(), tab.clone());
         Ok(Self {
             devtools,
             home_url,
@@ -144,6 +155,7 @@ impl Session {
             audio: Mutex::new(None),
             fullscreen: Mutex::new(Fullscreen::default()),
             typing: Mutex::new(()),
+            caster,
         })
     }
 
@@ -235,8 +247,12 @@ impl Session {
         let mut page: Page = self.run_action(&PageAction::Read(remembered)).await?;
         page.home = page.url == self.home_url;
         page.ready = self.ready_apps().await;
-        // If it's changing right now, there's nothing to correct.
-        if let Ok(mut fullscreen) = self.fullscreen.try_lock() {
+        page.cast = self.caster.cast();
+        // If it's changing right now, there's nothing to correct. While the page isn't on the TV,
+        // it would fill the computer's screen instead.
+        if !self.caster.is_missing()
+            && let Ok(mut fullscreen) = self.fullscreen.try_lock()
+        {
             let change = if page.fullscreen {
                 fullscreen.wanted = true;
                 None
@@ -264,6 +280,89 @@ impl Session {
         self.decide_fullscreen(FullscreenChange::Toggle).await
     }
 
+    /// The names of the TVs on the network that can show the tab.
+    pub fn tvs(&self) -> Vec<String> {
+        self.caster.tvs()
+    }
+
+    /// Starts showing the tab on a TV over the network. How it goes is part of the page.
+    pub async fn cast(&self, tv: String) -> Result<Status> {
+        let mut fullscreen = self.fullscreen.lock().await;
+        if !self.caster.is(CastState::On) {
+            // A page that already fills the screen would go on filling the computer's.
+            if fullscreen.wanted {
+                let leave = PageAction::Fullscreen(FullscreenChange::Leave);
+                let _: Reaction = self.run_action(&leave).await?;
+            }
+            if fullscreen.window {
+                self.fill_window(false).await?;
+                fullscreen.window = false;
+            }
+            // Only the TV's black bars depend on this.
+            if let Err(error) = self.shape_window().await {
+                eprintln!("could not give the window the shape of a TV: {error:#}");
+            }
+        }
+        self.caster.start(tv);
+        Ok(Status::Done)
+    }
+
+    pub async fn stop_casting(&self) -> Result<Status> {
+        let mut fullscreen = self.fullscreen.lock().await;
+        // The sound would go on from the computer. The TV is let go even if the page is stuck.
+        let quiet = async {
+            let _ = self.run_action::<Reaction>(&PageAction::Pause).await;
+            if fullscreen.wanted {
+                let leave = PageAction::Fullscreen(FullscreenChange::Leave);
+                let _ = self.run_action::<Reaction>(&leave).await;
+            }
+        };
+        let _ = timeout(FILL_TIMEOUT, quiet).await;
+        // Or the next page would fill the computer's screen.
+        fullscreen.wanted = false;
+        self.caster.stop();
+        Ok(Status::Done)
+    }
+
+    /// Makes the page the largest 16:9 that fits on the screen, so that it covers the whole TV.
+    async fn shape_window(&self) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Screen {
+            width: i64,
+            height: i64,
+            /// What the browser takes up above the page.
+            around: i64,
+        }
+        const SCREEN: &str = "({ width: screen.availWidth, height: screen.availHeight, \
+             around: outerHeight - innerHeight })";
+        let id = self.shown_tab().await?;
+        let browser = self.devtools.browser().await?;
+        let of_tab = json!({ "targetId": id });
+        let windowed = async {
+            loop {
+                let window: Window = browser
+                    .call("Browser.getWindowForTarget", of_tab.clone())
+                    .await?;
+                if window.bounds.window_state.as_deref() != Some("fullscreen") {
+                    return Ok::<_, anyhow::Error>(window);
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let window = timeout(WINDOW_TIMEOUT, windowed)
+            .await
+            .context("it's still in full screen")??;
+        let screen: Screen = evaluate(&self.connect().await?, SCREEN, false).await?;
+        let width = screen.width.min((screen.height - screen.around) * 16 / 9);
+        // Rounded to the nearest pixel.
+        let height = (width * 9 + 8) / 16 + screen.around;
+        let params = json!({
+            "windowId": window.window_id,
+            "bounds": { "width": width, "height": height },
+        });
+        browser.run("Browser.setWindowBounds", params).await
+    }
+
     async fn decide_fullscreen(&self, change: FullscreenChange) -> Result<Status> {
         let mut fullscreen = self.fullscreen.lock().await;
         let status = self.change_fullscreen(&mut fullscreen, change).await?;
@@ -276,6 +375,10 @@ impl Session {
         let restore = async {
             let mut fullscreen = self.fullscreen.lock().await;
             if fullscreen.wanted {
+                self.caster.settled().await;
+                if self.caster.is_missing() {
+                    return;
+                }
                 // If it fails, there's another chance when the page is read.
                 let _ = self
                     .change_fullscreen(&mut fullscreen, FullscreenChange::Restore)
@@ -292,8 +395,13 @@ impl Session {
         fullscreen: &mut Fullscreen,
         change: FullscreenChange,
     ) -> Result<Status> {
+        // A page that isn't on the TV yet would fill the computer's screen.
+        timeout(FILL_TIMEOUT, self.caster.settled())
+            .await
+            .context("the TV is still connecting")?;
         let is_leaving = change == FullscreenChange::Toggle && fullscreen.wanted;
-        if !is_leaving && !fullscreen.window {
+        // A page that's cast fills only the TV, and leaves the window alone.
+        if !is_leaving && !fullscreen.window && !self.caster.is(CastState::On) {
             // Noted first, because this can be interrupted. The next look at the page then sees that
             // the window has to be restored.
             fullscreen.window = true;
@@ -340,6 +448,24 @@ impl Session {
     /// On macOS, only the app in front may fill the screen. Iris starts the browser behind the
     /// others, so it's brought to the front, but only if it turns out to be needed.
     async fn change_page_fullscreen(&self, change: FullscreenChange) -> Result<Status> {
+        let mut before = None;
+        let result = self.try_page_fullscreen(change, &mut before).await;
+        // While a page is cast, someone may be using the computer for something else.
+        if let Some(app) = before
+            && self.caster.is(CastState::On)
+            && let Err(error) = platform::bring_to_front(app).await
+        {
+            eprintln!("could not return to the app that was in front: {error:#}");
+        }
+        result
+    }
+
+    /// Also notes which app was in front, if the browser took its place.
+    async fn try_page_fullscreen(
+        &self,
+        change: FullscreenChange,
+        before: &mut Option<u32>,
+    ) -> Result<Status> {
         const ATTEMPTS: usize = 12;
         const PAUSE: Duration = Duration::from_millis(120);
         for attempt in 0..ATTEMPTS {
@@ -350,17 +476,19 @@ impl Session {
             if status != Status::Refused {
                 return Ok(status);
             }
-            if attempt == 0
-                && let Err(error) = self.bring_to_front().await
-            {
-                eprintln!("{error:#}");
+            if attempt == 0 {
+                match self.bring_to_front().await {
+                    Ok(app) => *before = app,
+                    Err(error) => eprintln!("{error:#}"),
+                }
             }
             sleep(PAUSE).await;
         }
         Ok(Status::Refused)
     }
 
-    async fn bring_to_front(&self) -> Result<()> {
+    /// Returns the app that was in front before, if it's another one.
+    async fn bring_to_front(&self) -> Result<Option<u32>> {
         let id = self.shown_tab().await?;
         let browser = self.devtools.browser().await?;
         let params = json!({ "targetId": id });
@@ -372,7 +500,9 @@ impl Session {
             .iter()
             .find(|it| it.kind == "browser");
         let main = main.context("could not find the TV browser's process")?;
-        platform::bring_to_front(main.id).await
+        let before = platform::app_in_front().await;
+        platform::bring_to_front(main.id).await?;
+        Ok(before.filter(|app| *app != main.id))
     }
 
     /// Has the page do something, and does what the page leaves to Iris.
@@ -702,7 +832,15 @@ impl Session {
         if let Some(tab) = tabs.current().last() {
             activate_tab(browser, &tab.id).await;
         }
+        self.follow(tabs);
         self.set_quiet(tabs.current_mut(), false).await;
+    }
+
+    /// Has the TV show whatever is the current tab by now.
+    fn follow(&self, tabs: &Tabs) {
+        if let Some(tab) = tabs.current().last() {
+            self.caster.follow(&tab.id);
+        }
     }
 
     /// Keeps tabs silent, together with whatever they load, or lets them play again. They stay
@@ -764,6 +902,7 @@ impl Session {
         if let Some(next) = tabs.take_next(&mut new, &all) {
             self.glide.stop();
             tabs.current_mut().push(Tab::new(next.target_id.clone()));
+            self.follow(&tabs);
         }
         // Otherwise, going back would lead to these, or they'd cover the one on the TV.
         if !new.is_empty() {
@@ -815,6 +954,7 @@ impl Session {
         {
             activate_tab(&browser, &tab.id).await;
         }
+        self.follow(tabs);
         Ok(())
     }
 
@@ -830,6 +970,7 @@ impl Session {
             {
                 activate_tab(&self.devtools.browser().await?, &tab.id).await;
             }
+            self.follow(&tabs);
             return Ok(connection);
         }
         if let Some(name) = tabs.shown.take() {

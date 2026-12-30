@@ -79,6 +79,11 @@ pub async fn page(_: Controller, State(state): State<Arc<AppState>>) -> Result<J
     Ok(Json(page.await??))
 }
 
+/// The names of the TVs found so far. The first time, that's usually none yet.
+pub async fn tvs(_: Controller, State(state): State<Arc<AppState>>) -> Result<Json<Vec<String>>> {
+    Ok(Json(session(&state)?.tvs()))
+}
+
 pub async fn command(
     _: Controller,
     State(state): State<Arc<AppState>>,
@@ -119,6 +124,8 @@ async fn carry_out(state: &AppState, command: TvCommand) -> Result<Outcome> {
             return Ok(Status::PairingShown.into());
         }
         TvCommand::Fullscreen => return Ok(session.toggle_fullscreen().await?.into()),
+        TvCommand::Cast { tv } => return Ok(session.cast(tv).await?.into()),
+        TvCommand::StopCasting => return Ok(session.stop_casting().await?.into()),
         TvCommand::PlayPause => PageAction::Toggle,
         TvCommand::Select { card } => PageAction::Select(card),
         TvCommand::ScrollTo {

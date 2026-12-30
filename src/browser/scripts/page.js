@@ -215,6 +215,12 @@
       else player.pause();
       return { done: player.paused ? "playing" : "paused" };
     },
+    pause() {
+      const player = openPlayer();
+      if (!player) return { done: "no_video" };
+      if (!player.paused) player.pause();
+      return { done: "paused" };
+    },
     seek() {
       const player = openPlayer();
       if (!player?.seekable) return { done: "no_video" };
@@ -286,6 +292,11 @@
         element = await Promise.race([window.irisRefusal, new Promise((resolve) => setTimeout(resolve, 100))]);
         if (!element) return { done: "done" };
         if (!(element instanceof Element)) element = document.documentElement;
+      }
+      if (argument === "leave") {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        window.irisFullscreen = false;
+        return { done: "windowed" };
       }
       if (document.fullscreenElement) {
         if (argument !== "toggle") return { done: "fullscreen" };

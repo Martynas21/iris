@@ -40,7 +40,7 @@ async function open(url, body) {
 // Iris rejects a whole page if anything in it is missing or has another type, so each one has to look
 // like the example, which a test in src/protocol.rs keeps up to date.
 // Except for what only Iris itself knows.
-const { home, ready, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
+const { home, ready, cast, ...EXAMPLE } = JSON.parse(await readFile(new URL("fixtures/page.json", import.meta.url), "utf8"));
 
 function checkShape(value, example = EXAMPLE, path = "page") {
   if (value === null && ["page.details", "page.field", "page.player"].includes(path)) return;
@@ -341,11 +341,14 @@ test("YouTube's player can be read and controlled", async () => {
   assert.equal(player.level, 30);
   assert.deepEqual(player.actions.map(({ id }) => id), ["next", "channel", "fill"]);
   assert.deepEqual(await act("toggle"), { done: "playing" });
+  // Unlike a toggle, this never starts it.
+  for (let i = 0; i < 2; i++) assert.deepEqual(await act("pause"), { done: "paused" });
+  assert.deepEqual(await act("toggle"), { done: "playing" });
   await act("seek", 40.5);
   await act("seek", 1000);
   await act("skip", -10);
   await act("select", "next");
-  assert.deepEqual(await calls(), ["play", ["seek", 40.5], ["seek", 100], ["seek", 0], "next"]);
+  assert.deepEqual(await calls(), ["play", "play", ["seek", 40.5], ["seek", 100], ["seek", 0], "next"]);
   assert.deepEqual(await act("select", "channel"), { navigate: "https://www.youtube.com/@maker" });
 });
 
@@ -452,7 +455,7 @@ test("a page without a video has no player", async () => {
   await open(OTHER, "<p>Text</p>");
   assert.equal((await read()).player, null);
   assert.equal(await act("get_audio"), null);
-  for (const [action, argument] of [["toggle"], ["seek", 1], ["skip", 1]]) assert.deepEqual(await act(action, argument), { done: "no_video" });
+  for (const [action, argument] of [["toggle"], ["pause"], ["seek", 1], ["skip", 1]]) assert.deepEqual(await act(action, argument), { done: "no_video" });
 });
 
 test("Netflix's player can be read and controlled", async () => {
@@ -556,6 +559,21 @@ test("the page fills the screen, and fills it again only if it wasn't left here"
   assert.deepEqual(await change("fill"), { done: "fullscreen" });
   await change("toggle");
   await open(NETFLIX, "<p>Text</p>");
+  assert.deepEqual(await change("restore"), { done: "fullscreen" });
+  await change("toggle");
+});
+
+test("full screen can be left for a while, and is then restored", async () => {
+  await open(OTHER, "<p>Page</p>");
+  const change = async (argument) => {
+    const expression = `(${PAGE})(${JSON.stringify({ action: "fullscreen", argument })})`;
+    const { result } = await tab.command("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true });
+    return result.value;
+  };
+  await change("toggle");
+  assert.deepEqual(await change("leave"), { done: "windowed" });
+  assert.equal((await read()).fullscreen, false);
+  assert.deepEqual(await change("leave"), { done: "windowed" });
   assert.deepEqual(await change("restore"), { done: "fullscreen" });
   await change("toggle");
 });

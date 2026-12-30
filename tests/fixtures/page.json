@@ -1,6 +1,7 @@
 {
   "home": false,
   "ready": ["Films"],
+  "cast": { "tv": "Living room", "state": "on" },
   "url": "https://films.example/watch",
   "fullscreen": false,
   "searchable": true,

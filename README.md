@@ -15,6 +15,9 @@ starts, and the others when they're first opened.
 
 Videos play their sound on the TV when it's connected over HDMI, whatever the Mac's own sound output is.
 
+A TV with Google Cast on the same Wi-Fi works without a cable: choose it with the button next to the one for
+full screen. It shows pictures and sound about a second late, and so also what's pressed on the phone.
+
 Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.
 
 ## Use
@@ -54,6 +57,8 @@ phone ──HTTP──▶ server ──▶ browser::Session ──DevTools──
   inside the page: `page.js` carries out an action, `youtube.js`, `netflix.js` and `google.js` know
   their sites, `screen.js` lists what can be clicked anywhere else, and `fields.js` finds what can be
   typed into or chosen from.
+- `src/browser/cast.rs` shows the current tab on a TV over the network, through the browser's own
+  support for Google Cast. That part of the DevTools Protocol is experimental.
 - `src/protocol.rs` is the JSON between the phone and the server.
 
 The browser's debugging port is open to other programs on the same computer while Iris runs, so its

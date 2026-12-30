@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
     sync::mpsc,
-    time::{interval, sleep},
+    time::{Instant, interval, sleep},
 };
 
 /// A command that the browser received, and its parameters.
@@ -46,6 +46,14 @@ struct Browser {
     answers: HashMap<&'static str, Answer>,
     /// Answers that only one tab gives.
     tab_answers: HashMap<(String, &'static str), Answer>,
+    /// The TVs on the network: how each is found, and its name.
+    tvs: Vec<(&'static str, String)>,
+    /// The tab that's being cast, and the TV it's on.
+    cast: Option<(String, String)>,
+    /// When a cast that was told to stop is over. TVs take a moment.
+    cast_ends: Option<Instant>,
+    /// How many connections use the `Cast` domain. A real browser can crash if that's two.
+    casters: usize,
 }
 
 /// What a method, or an action of the page's script, results in.
@@ -74,6 +82,10 @@ impl FakeBrowser {
             tab_calls: Vec::new(),
             answers: HashMap::new(),
             tab_answers: HashMap::new(),
+            tvs: Vec::new(),
+            cast: None,
+            cast_ends: None,
+            casters: 0,
         }));
         let app = Router::new()
             .route("/json/version", get(version))
@@ -130,6 +142,24 @@ impl FakeBrowser {
         self.state.lock().unwrap().tabs.clear();
         // Iris hears of it a moment later.
         sleep(Duration::from_millis(100)).await;
+    }
+
+    /// Puts TVs on the network, by how they're found (`cast` or `dial`) and their names.
+    pub fn set_tvs(&self, tvs: &[(&'static str, &str)]) {
+        let tvs = tvs.iter().map(|(kind, name)| (*kind, (*name).to_owned()));
+        self.state.lock().unwrap().tvs = tvs.collect();
+    }
+
+    /// The tab that's being cast, and the TV it's on.
+    pub fn cast(&self) -> Option<(String, String)> {
+        let mut browser = self.state.lock().unwrap();
+        browser.end_stopped_cast();
+        browser.cast.clone()
+    }
+
+    /// Ends the cast from the TV's side.
+    pub fn end_cast(&self) {
+        self.state.lock().unwrap().cast = None;
     }
 
     pub fn set_url(&self, tab: &str, url: &str) {
@@ -199,6 +229,10 @@ async fn tab_socket(
 async fn serve(mut socket: WebSocket, state: Shared, tab: Option<String>) {
     let (replies, mut ready) = mpsc::unbounded_channel::<Value>();
     let mut look = interval(Duration::from_millis(5));
+    let mut sinks = SinkList {
+        state: state.clone(),
+        sent: None,
+    };
     loop {
         let message = tokio::select! {
             message = socket.recv() => message,
@@ -216,6 +250,11 @@ async fn serve(mut socket: WebSocket, state: Shared, tab: Option<String>) {
                 if tab.as_ref().is_some_and(|tab| !state.lock().unwrap().tabs.contains(tab)) {
                     return;
                 }
+                if let Some(event) = sinks.changed()
+                    && socket.send(event.to_string().into()).await.is_err()
+                {
+                    return;
+                }
                 continue;
             }
         };
@@ -227,6 +266,9 @@ async fn serve(mut socket: WebSocket, state: Shared, tab: Option<String>) {
         };
         let request: Value = serde_json::from_str(&text).unwrap();
         let method = request["method"].as_str().unwrap();
+        if method == "Cast.enable" {
+            sinks.start();
+        }
         if let Some(tab) = &tab {
             state.lock().unwrap().last_used_tab.clone_from(tab);
         }
@@ -244,7 +286,69 @@ async fn serve(mut socket: WebSocket, state: Shared, tab: Option<String>) {
     }
 }
 
+/// Tells a connection that has enabled the `Cast` domain about the TVs.
+struct SinkList {
+    state: Shared,
+    sent: Option<Value>,
+}
+
+impl SinkList {
+    fn start(&mut self) {
+        let mut browser = self.state.lock().unwrap();
+        browser.casters += 1;
+        let casters = browser.casters;
+        drop(browser);
+        assert_eq!(casters, 1, "this can crash a real browser");
+        self.sent = Some(Value::Null);
+    }
+
+    /// The event for a list that differs from the last one. The first is empty, as in real browsers.
+    fn changed(&mut self) -> Option<Value> {
+        let sent = self.sent.as_ref()?;
+        let sinks = if sent.is_null() {
+            json!([])
+        } else {
+            self.state.lock().unwrap().sinks()
+        };
+        if *sent == sinks {
+            return None;
+        }
+        self.sent = Some(sinks.clone());
+        Some(json!({ "method": "Cast.sinksUpdated", "params": { "sinks": sinks } }))
+    }
+}
+
+impl Drop for SinkList {
+    fn drop(&mut self) {
+        if self.sent.is_some()
+            && let Ok(mut browser) = self.state.lock()
+        {
+            browser.casters -= 1;
+        }
+    }
+}
+
 impl Browser {
+    fn end_stopped_cast(&mut self) {
+        if self.cast_ends.is_some_and(|end| end <= Instant::now()) {
+            self.cast = None;
+            self.cast_ends = None;
+        }
+    }
+
+    fn sinks(&mut self) -> Value {
+        self.end_stopped_cast();
+        let sinks = self.tvs.iter().map(|(kind, name)| {
+            let mut sink = json!({ "id": format!("{kind}:{name}"), "name": name });
+            let is_cast = self.cast.as_ref().is_some_and(|(_, tv)| tv == name);
+            if *kind == "cast" && is_cast {
+                sink["session"] = "Casting tab".into();
+            }
+            sink
+        });
+        sinks.collect()
+    }
+
     fn add_tab(&mut self) -> String {
         self.opened += 1;
         let id = format!("tab-{}", self.opened);
@@ -275,6 +379,22 @@ impl Browser {
                 Duration::ZERO,
             ),
         };
+        match (method, tab) {
+            ("Cast.startTabMirroring", Some(tab)) => {
+                self.end_stopped_cast();
+                self.cast_ends = None;
+                let tv = params["sinkName"].as_str().unwrap();
+                // Two casts to one TV can share its session. The old one then ends it for both.
+                self.cast = match self.cast {
+                    Some(_) => None,
+                    None => Some((tab.to_owned(), tv.to_owned())),
+                };
+            }
+            ("Cast.stopCasting", _) => {
+                self.cast_ends = Some(Instant::now() + Duration::from_millis(150));
+            }
+            _ => {}
+        }
         let result = match action {
             // An answer that isn't a whole result is the value of the script.
             Some(_) if result.get("exceptionDetails").is_none() => {
@@ -331,6 +451,9 @@ fn action_in(expression: &str) -> String {
     }
     if expression.starts_with("location.href") && expression.ends_with("&& true") {
         return "home_check".to_owned();
+    }
+    if expression.contains("availWidth") {
+        return "screen".to_owned();
     }
     if expression.contains("readyState") {
         return "loaded".to_owned();

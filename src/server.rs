@@ -71,6 +71,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/rc", get(pages::remote))
         .route("/api/pair", post(api::pair))
         .route("/api/page", get(api::page))
+        .route("/api/tvs", get(api::tvs))
         .route("/api/command", post(api::command))
         .merge(pages::assets())
         // Other sites mustn't be able to show the remote and trick someone into pressing it.

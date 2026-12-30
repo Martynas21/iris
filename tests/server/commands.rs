@@ -430,6 +430,7 @@ async fn phones_can_read_the_page_and_tell_whether_it_is_home() {
         expected["home"] = is_home.into();
         expected["field"] = Value::Null;
         expected["ready"] = json!([]);
+        expected["cast"] = Value::Null;
         let read: Value = serde_json::from_str(&text(response).await).unwrap();
         assert_eq!(read, expected);
     }

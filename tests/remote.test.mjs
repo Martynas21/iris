@@ -70,6 +70,8 @@ before(async () => {
       const answer = await current.page();
       current.reads++;
       reply(answer);
+    } else if (request.url === "/api/tvs") {
+      reply(json(current.tvs));
     } else if (request.url === "/api/command") {
       const command = JSON.parse((await request.toArray()).join(""));
       current.commands.push(command);
@@ -93,7 +95,7 @@ after(async () => {
 });
 
 beforeEach(() => {
-  iris = { shown: HOME, loads: 0, reads: 0, commands: [], page: () => json(iris.shown), command: () => json({ status: "done" }) };
+  iris = { shown: HOME, tvs: [], loads: 0, reads: 0, commands: [], page: () => json(iris.shown), command: () => json({ status: "done" }) };
 });
 
 // An open remote would keep asking for the page during the next test.
@@ -975,4 +977,58 @@ test("an unknown site's video that shows up late still gets the player, unless t
   await touch("touchEnd");
   await showOnTv({ ...ANY, url: "https://cars.example/2", player: PLAYER });
   assert.equal(await tab.run(padIsShown), true);
+});
+
+const OLED = '77" OLED';
+const sheetText = (text) => document.querySelector("#sheet").open && document.querySelector("#sheet").textContent.includes(text);
+
+test("a TV on the network is chosen, connected to and let go", async () => {
+  await open(WATCH);
+  await press("#cast");
+  await see(sheetText, "Looking for TVs");
+  // They're found one after another.
+  iris.tvs = ["Bedroom", OLED];
+  await see(sheetText, OLED);
+  iris.command = () => {
+    iris.shown = { ...WATCH, cast: { tv: OLED, state: "connecting" } };
+    return json({ status: "done" });
+  };
+  await press("#sheet [data-tv^='77']");
+  await see(sheetText, `Connecting to ${OLED}`);
+  assert.deepEqual(iris.commands, [{ command: "cast", tv: OLED }]);
+  assert.ok(await tab.run(() => document.querySelector("#cast").ariaPressed === "false"));
+  iris.shown = { ...WATCH, cast: { tv: OLED, state: "on" } };
+  await see(sheetText, `Playing on ${OLED}`);
+  await see(() => document.querySelector("#cast").ariaPressed === "true");
+  // Another TV can be chosen without stopping first, but not the same one again.
+  assert.deepEqual(await names("#sheet [data-tv]"), ["Bedroom"]);
+
+  iris.commands = [];
+  iris.command = () => {
+    iris.shown = WATCH;
+    return json({ status: "done" });
+  };
+  await press("#sheet [data-command='stop_casting']");
+  await see(sheetText, "Play on a TV");
+  assert.deepEqual(iris.commands, [{ command: "stop_casting" }]);
+});
+
+test("a TV that can't be found or was lost comes with what to do", async () => {
+  await open(HOME);
+  await press("#cast");
+  await see(sheetText, "same Wi-Fi");
+  for (const [state, message] of [["lost", `Lost ${OLED}`], ["failed", `Couldn't connect to ${OLED}`]]) {
+    iris.shown = { ...HOME, cast: { tv: OLED, state } };
+    await see(sheetText, message);
+    iris.commands = [];
+    await press("#sheet [data-tv]");
+    await until(() => iris.commands.length);
+    assert.deepEqual(iris.commands, [{ command: "cast", tv: OLED }]);
+  }
+});
+
+test("a lost TV is noticed without opening anything", async () => {
+  await open({ ...WATCH, cast: { tv: OLED, state: "on" } });
+  iris.shown = { ...WATCH, cast: { tv: OLED, state: "lost" } };
+  await see(hasText, "#status", `Lost ${OLED}`);
 });

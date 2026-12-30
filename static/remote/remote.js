@@ -1,10 +1,11 @@
 // The phone's remote control: shows what's on the TV, and sends what's pressed.
 
-import { readPage, send } from "./api.js";
+import { readPage, readTvs, send } from "./api.js";
 import { forgetCards, showRows } from "./cards.js";
 import { flash, layOut, pathWidth, startLandscape } from "./landscape.js";
 import { closeIris, iris, openIris } from "./opening.js";
 import { lastUsed, movePointer } from "./touchpad.js";
+import { titleOf, tvSection } from "./tvs.js";
 import { closeTyping, showField } from "./typing.js";
 import { body, choice, clamp, draggable, find, learn, make, root, say, setText, show, showHints, shown, time } from "./view.js";
 
@@ -160,7 +161,7 @@ function stopWaiting() {
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button || button.disabled) return;
-  const { command, seconds, tile, card } = button.dataset;
+  const { command, seconds, tile, card, tv } = button.dataset;
   if ("close" in button.dataset) button.closest("dialog").close();
   if (!command) return;
   if (command === "open") {
@@ -181,7 +182,7 @@ document.addEventListener("click", (event) => {
     button.ariaDisabled = true;
     setTimeout(() => { button.ariaDisabled = null; }, 3000);
   }
-  press({ command, tile, card, seconds: seconds && Number(seconds) });
+  press({ command, tile, card, tv, seconds: seconds && Number(seconds) });
 });
 
 // The phone has its own copy of the home page, so it needn't wait for the TV's.
@@ -189,7 +190,7 @@ let homeUntil = 0;
 function goHome() {
   homeUntil = Infinity;
   stopWaiting();
-  showPage({ ...HOME, ready: page?.ready, fullscreen: full.ariaPressed === "true" }, true);
+  showPage({ ...HOME, ready: page?.ready, cast: page?.cast, fullscreen: full.ariaPressed === "true" }, true);
 }
 
 // Dialogs
@@ -221,7 +222,7 @@ find("#search form").addEventListener("submit", (event) => {
 });
 
 const sheet = find("#sheet");
-// What the sheet shows: the player's menus, the seasons of a title, or a dropdown on the page.
+// What the sheet shows: the player's menus, the seasons of a title, a dropdown on the page, or TVs.
 let openMenus = "";
 let closing;
 let hasPicked = false;
@@ -241,7 +242,8 @@ sheet.addEventListener("close", () => {
 // Long enough to see the choice, and to make a second one.
 sheet.addEventListener("click", ({ target }) => {
   const button = target.closest(".pills button");
-  if (!button) return;
+  // Connecting to a TV takes a while, and shows there how it's going.
+  if (!button || openMenus === "tvs") return;
   hasPicked = true;
   const others = openMenus === "dropdown" ? sheet.querySelectorAll(".pills button") : button.parentElement.children;
   for (const other of others) if (other.ariaPressed) other.ariaPressed = other === button;
@@ -299,6 +301,38 @@ find("#menus").addEventListener("click", () => {
   openSheet("player");
   showPlayer();
 });
+
+// Other TVs
+const castButton = find("#cast");
+let tvs = [];
+let lookingSince = 0;
+let castState;
+function showCast() {
+  const cast = page?.cast;
+  castButton.ariaPressed = cast?.state === "on";
+  castButton.classList.toggle("connecting", cast?.state === "connecting");
+  // It may well happen while nobody is looking at this.
+  const isNewlyMissing = castState !== undefined && castState !== cast?.state && /lost|failed/.test(cast?.state);
+  if (isNewlyMissing && openMenus !== "tvs") say(titleOf(cast));
+  castState = cast?.state ?? "";
+  if (openMenus !== "tvs") return;
+  const lookedFor = performance.now() - lookingSince;
+  const section = tvSection(cast, tvs, lookedFor);
+  show("sheet", section.outerHTML, () => find("div", sheet).replaceChildren(section));
+}
+castButton.addEventListener("click", () => {
+  tvs = [];
+  lookingSince = performance.now();
+  openSheet("tvs");
+  showCast();
+  lookForTvs().catch(() => {});
+});
+async function lookForTvs() {
+  if (openMenus !== "tvs" || document.hidden) return;
+  const response = await readTvs();
+  if (response?.ok) tvs = await response.json();
+  showCast();
+}
 
 // The sky
 const sky = find("#sky");
@@ -553,7 +587,7 @@ function showPage(latest, isCurrent) {
     forgetCards();
     shown.clear();
     // A page can change its address while something is chosen on it.
-    if (sheet.open && (home || openMenus !== "dropdown")) sheet.close();
+    if (sheet.open && openMenus !== "tvs" && (home || openMenus !== "dropdown")) sheet.close();
     if (home && find("#search").open) find("#search").close();
     find("#next").ariaDisabled = null;
     returnTo = places.get(place) || null;
@@ -570,6 +604,7 @@ function showPage(latest, isCurrent) {
   }
   page = latest;
   if (isCurrent) showFullscreen(latest.fullscreen);
+  showCast();
   if (openMenus === "player" && !player) sheet.close();
 
   const isEmpty = !home && !rows.length && !player && !details;
@@ -744,6 +779,7 @@ startLandscape(() => ({
   position: player ? (scrubbed ?? positionNow()) : 0,
 }));
 repeat(refresh, 1000);
+repeat(lookForTvs, 1000);
 repeat(async () => { if (player?.seekable && !document.hidden) showPosition(); }, 250);
 repeat(follow, 50);
 repeat(() => movePointer(showDropdown), 30);

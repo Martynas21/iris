@@ -25,7 +25,7 @@ sha2 = "0.11.3"
 tempfile = "3.27.0"
 thiserror = "2.0.24"
 time = { version = "0.3.55", features = ["serde-well-known"] }
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "signal", "process", "time"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "signal", "process", "sync", "time"] }
 tokio-tungstenite = "0.30.0"
 toml = "1.2.3"
 tower-http = { version = "0.6", features = ["set-header"] }

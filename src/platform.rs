@@ -146,6 +146,14 @@ pub async fn launch_in_background(
     Ok(())
 }
 
+/// The process of the active app.
+pub async fn app_in_front() -> Option<u32> {
+    const SCRIPT: &str = "ObjC.import('AppKit'); \
+         $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier";
+    let id = output_of("/usr/bin/osascript", &["-l", "JavaScript", "-e", SCRIPT]).await?;
+    id.parse().ok()
+}
+
 /// Makes an app the active one, in front of the others.
 pub async fn bring_to_front(process: u32) -> Result<()> {
     // Any app may ask for this through AppKit, without the permission that `System Events` needs.

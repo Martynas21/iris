@@ -24,6 +24,11 @@ pub enum TvCommand {
     ShowPairing,
     /// Shows only the page on the TV, without the browser around it, or stops doing so.
     Fullscreen,
+    /// Shows the TV's tab on a TV over the network, by its name.
+    Cast {
+        tv: String,
+    },
+    StopCasting,
     Select {
         card: String,
     },
@@ -80,6 +85,9 @@ pub struct Page {
     /// The names of the apps that can be shown at once. The page doesn't know these either.
     #[serde(default)]
     pub ready: Vec<String>,
+    /// The TV that was chosen to show this over the network, if one was.
+    #[serde(default)]
+    pub cast: Option<Cast>,
     pub url: String,
     /// Whether the page fills the TV, without the browser around it.
     pub fullscreen: bool,
@@ -92,6 +100,22 @@ pub struct Page {
     pub field: Option<Field>,
     pub details: Option<Details>,
     pub player: Option<Player>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Cast {
+    pub tv: String,
+    pub state: CastState,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CastState {
+    Connecting,
+    On,
+    /// It was on, and stopped without being asked to.
+    Lost,
+    Failed,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

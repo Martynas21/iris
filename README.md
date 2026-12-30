@@ -16,7 +16,8 @@ starts, and the others when they're first opened.
 Videos play their sound on the TV when it's connected over HDMI, whatever the Mac's own sound output is.
 
 A TV with Google Cast on the same Wi-Fi works without a cable: choose it with the button next to the one for
-full screen. It shows pictures and sound about a second late, and so also what's pressed on the phone.
+full screen. Pictures and sound are a fraction of a second late, and so is the pointer. If they stutter, the
+Wi-Fi is too slow for it, and a cable works better.
 
 Iris runs on macOS, with Chrome, Brave, Edge, Opera, Opera GX, Vivaldi or Chromium.
 

@@ -122,9 +122,12 @@ impl Session {
                 "--disable-backgrounding-occluded-windows".into(),
                 // On macOS, browsers otherwise don't look for TVs until someone opens their menu.
                 "--disable-features=DelayMediaSinkDiscovery".into(),
-                // How far a TV plays behind, in milliseconds, which hides short network hiccups. This is
-                // the most that browsers accept. Controls take that long to show on the TV.
-                "--cast-mirroring-target-playout-delay=1000".into(),
+                // How far a TV plays behind, in milliseconds. The pointer is part of the picture, so more
+                // than this makes the touchpad hard to use, and less hides fewer network hiccups.
+                "--cast-mirroring-target-playout-delay=200".into(),
+                // The usual limit of 5 Mbps looks poor on a big TV. Browsers send less if the network, or
+                // the TV, can't take this much.
+                "--enable-features=CastStreamingMaxVideoBitrate:max_bitrate_mbps/20".into(),
             ],
         )
         .await?;

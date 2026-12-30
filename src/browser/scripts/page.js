@@ -18,24 +18,25 @@
       .sort((a, b) => b.offsetWidth * b.offsetHeight - a.offsetWidth * a.offsetHeight)[0];
   const openPlayer = () => {
     const video = largestVideo();
-    if (!video) return undefined;
     const own = attempt(() => site?.player?.(video));
+    if (!video && !own) return undefined;
     return {
       title: document.title,
       subtitle: "",
       image: "",
-      position: video.currentTime,
-      duration: Number.isFinite(video.duration) ? video.duration : 0,
-      paused: video.paused,
-      seekable: Number.isFinite(video.duration),
-      level: Math.round(video.volume * 100),
-      muted: video.muted,
+      position: video?.currentTime ?? 0,
+      duration: video && Number.isFinite(video.duration) ? video.duration : 0,
+      paused: video?.paused ?? true,
+      seekable: Boolean(video && Number.isFinite(video.duration)),
+      level: video ? Math.round(video.volume * 100) : 100,
+      muted: video?.muted ?? false,
       actions: [],
       menus: [],
-      play: () => video.play(),
-      pause: () => video.pause(),
-      seek: (seconds) => { video.currentTime = seconds; },
+      play: () => video?.play(),
+      pause: () => video?.pause(),
+      seek: (seconds) => { if (video) video.currentTime = seconds; },
       setAudio: (level, muted) => {
+        if (!video) return;
         video.volume = level / 100;
         video.muted = muted;
       },
@@ -45,7 +46,7 @@
       isComplete: Boolean(own),
     };
   };
-  const isWatching = () => Boolean(largestVideo()) && (site?.watching?.() ?? true);
+  const isWatching = () => Boolean(openPlayer()) && (site?.watching?.() ?? true);
 
   const setAudio = (player, { level, muted }) => {
     player.setAudio(level, muted);

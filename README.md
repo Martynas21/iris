@@ -55,7 +55,7 @@ phone ──HTTP──▶ server ──▶ browser::Session ──DevTools──
 - `src/server` serves the pages in `templates` and `static`, and decides who may do what.
 - `src/browser` drives the TV's tabs through the Chrome DevTools Protocol, one for the home page and
   at least one for each app. `quiet.js` keeps those that aren't on the TV silent. `scripts` holds what runs
-  inside the page: `page.js` carries out an action, `youtube.js`, `netflix.js` and `google.js` know
+  inside the page: `page.js` carries out an action, `youtube.js`, `youtube_music.js`, `netflix.js` and `google.js` know
   their sites, `screen.js` lists what can be clicked anywhere else, and `fields.js` finds what can be
   typed into or chosen from.
 - `src/browser/cast.rs` shows the current tab on a TV over the network, through the browser's own

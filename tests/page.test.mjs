@@ -7,14 +7,15 @@ import { after, before, test } from "node:test";
 import { launchChrome } from "./support/chrome.mjs";
 
 const YOUTUBE = "https://www.youtube.com/watch?v=abcdefghijk";
+const YOUTUBE_MUSIC = "https://music.youtube.com/";
 const NETFLIX = "https://www.netflix.com/browse";
 const OTHER = "https://app.example/";
 const FALLBACK = "On the TV";
 
 const source = (name) => readFile(new URL(`../src/browser/scripts/${name}`, import.meta.url), "utf8");
-const [script, youtube, netflix, google, screen, fields] = await Promise.all(["page.js", "youtube.js", "netflix.js", "google.js", "screen.js", "fields.js"].map(source));
+const [script, youtube, youtubeMusic, netflix, google, screen, fields] = await Promise.all(["page.js", "youtube.js", "youtube_music.js", "netflix.js", "google.js", "screen.js", "fields.js"].map(source));
 const quietScript = await source("quiet.js");
-const PAGE = `(request) => (${script})(request, [${youtube},${netflix},${google}],${screen},${fields})`;
+const PAGE = `(request) => (${script})(request, [${youtube},${youtubeMusic},${netflix},${google}],${screen},${fields})`;
 
 let chrome;
 let tab;
@@ -787,7 +788,7 @@ test("Google's results have sections", async () => {
 });
 
 test("Google and sites without a script are best used with the touchpad", async () => {
-  for (const [url, pad] of [[GOOGLE, true], [OTHER, true], ["https://www.youtube.com/", false], [NETFLIX, false]]) {
+  for (const [url, pad] of [[GOOGLE, true], [OTHER, true], ["https://www.youtube.com/", false], [YOUTUBE_MUSIC, false], [NETFLIX, false]]) {
     await open(url, "<p>Text</p>");
     assert.equal((await read()).pad, pad, url);
   }
@@ -925,4 +926,64 @@ test("a busy page falls silent and plays again once it's free", async () => {
   await tab.evaluate("film.play()");
   await tab.evaluate("new Promise((resolve) => setTimeout(resolve, 100))");
   assert.equal(await isPaused("#film"), false);
+});
+
+test("YouTube Music searches, lists sections and cards, and controls playback without a large video", async () => {
+  await open(
+    YOUTUBE_MUSIC,
+    `
+    <ytmusic-two-row-item-renderer>
+      <a class="yt-simple-endpoint" href="/playlist?list=PL123" onclick="event.preventDefault(); window.clicked = 'album'">
+        <div class="title">Kind of Blue</div>
+      </a>
+      <div class="subtitle"><a href="/channel/UC123">Miles Davis</a> · Album</div>
+    </ytmusic-two-row-item-renderer>
+    <ytmusic-responsive-list-item-renderer>
+      <a class="yt-simple-endpoint" href="/watch?v=abcdefghijk" onclick="event.preventDefault(); window.clicked = 'song'">
+        <div class="title">So What</div>
+      </a>
+      <div class="secondary-flex-columns"><a href="/channel/UC123">Miles Davis</a> · <a href="/browse/MPREb_123">Kind of Blue</a> · 9:22</div>
+    </ytmusic-responsive-list-item-renderer>
+    <ytmusic-player-bar>
+      <div class="title">So What</div>
+      <div class="byline">Miles Davis</div>
+      <input id="progress-bar" type="range" min="0" max="562" value="120" aria-valuenow="120" aria-valuemax="562">
+      <button id="play-pause-button" aria-label="Play" onclick="window.clicked = 'play'; this.setAttribute('aria-label', 'Pause')"></button>
+      <button class="previous-button" onclick="window.clicked = 'previous'"></button>
+      <button class="next-button" onclick="window.clicked = 'next'"></button>
+    </ytmusic-player-bar>
+    `,
+  );
+
+  assert.equal(await searchFor("miles davis"), "https://music.youtube.com/search?q=miles%20davis");
+
+  const page = await read();
+  assert.deepEqual(page.sections.map(({ title }) => title), ["Home", "Explore", "Library"]);
+  assert.deepEqual(titles(page), ["Kind of Blue", "So What"]);
+  assert.equal(page.rows[0].cards[0].detail, "Miles Davis · Album");
+  assert.equal(page.rows[0].cards[1].image, "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg");
+
+  assert.equal(page.player.title, "So What");
+  assert.equal(page.player.subtitle, "Miles Davis");
+  assert.equal(page.player.position, 120);
+  assert.equal(page.player.duration, 562);
+  assert.equal(page.player.paused, true);
+  assert.equal(page.player.seekable, true);
+  assert.deepEqual(page.player.actions.map(({ id }) => id), ["previous", "next"]);
+
+  await act("toggle");
+  assert.equal(await clicked(), "play");
+  assert.equal((await read()).player.paused, false);
+
+  await act("seek", 200);
+  assert.equal((await read()).player.position, 200);
+
+  await act("select", "next");
+  assert.equal(await clicked(), "next");
+
+  await act("select", "previous");
+  assert.equal(await clicked(), "previous");
+
+  await act("select", "https://music.youtube.com/playlist?list=PL123");
+  assert.equal(await clicked(), "album");
 });

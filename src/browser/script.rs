@@ -13,6 +13,8 @@ const SCRIPT: &str = concat!(
     ")(request, [",
     include_str!("scripts/youtube.js"),
     ",",
+    include_str!("scripts/youtube_music.js"),
+    ",",
     include_str!("scripts/netflix.js"),
     ",",
     include_str!("scripts/google.js"),

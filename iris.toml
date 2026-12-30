@@ -12,5 +12,9 @@ name = "YouTube"
 url = "https://www.youtube.com/"
 
 [[tiles]]
+name = "YT Music"
+url = "https://music.youtube.com/"
+
+[[tiles]]
 name = "Google"
 url = "https://www.google.com/"
